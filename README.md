@@ -754,7 +754,11 @@ The film (`--mode hotstage`):
   - `cutaway` (default) removes the near half to show the plumes hitting the plates.
   - `outside` shows the plume venting between the tubes.
   - `orbit` goes once round the outside.
-- **Right.** Gas temperature and pressure on the pitch plane, from the finest grid.
+- **Right.** Gas temperature and pressure on the plane through a sea-level engine and an RVac
+  (`--plane xz` for the other one), from the finest grid. `--panels schlieren` shows a
+  density-gradient schlieren over the gas temperature instead.
+- **Bottom left.** The plates' pressure and gas temperature against time, with a cursor at the
+  current frame.
 
 **Limits.**
 

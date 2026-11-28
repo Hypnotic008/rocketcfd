@@ -334,6 +334,8 @@ def main(argv=None):
     ap.add_argument("--quantity", choices=["temperature", "pressure"], default="temperature",
                     help="hotstage: surface colouring")
     ap.add_argument("--no-volume", action="store_true", help="hotstage: no plume volume rendering (faster)")
+    ap.add_argument("--panels", choices=["temperature-pressure", "schlieren"], default="temperature-pressure",
+                    help="hotstage: side panels (schlieren: density-gradient schlieren over gas temperature)")
     ap.add_argument("--no-vortices", action="store_true", help="flow: no vortex surfaces")
     ap.add_argument("--surface", choices=["cp", "metal"], default="cp", help="flow: vehicle coloured by Cp, or steel")
     ap.add_argument("--flow-plane", choices=["schlieren", "mach", "none"], default="schlieren",
@@ -374,9 +376,10 @@ def main(argv=None):
         from .hotstage_movie import render_hotstage
         ext = "png" if a.still_frame is not None else "mp4"
         out = a.out or os.path.join(a.folder, f"hotstage_{a.quantity}_{a.camera}" +
+                                    ("_schlieren" if a.panels == "schlieren" else "") +
                                     (f"_f{a.still_frame}" if a.still_frame is not None else "") + f".{ext}")
         render_hotstage(a.folder, out, a.quantity, a.camera, a.width, a.height, a.fps, tween=max(a.tween, 1),
-                        start=a.start, still_frame=a.still_frame, title=a.title, volume=not a.no_volume, plane=a.plane,
+                        start=a.start, still_frame=a.still_frame, title=a.title, volume=not a.no_volume, plane=a.plane, panels=a.panels,
                         progress=lambda i, n: print(f"frame {i}/{n}", flush=True))
         print(f"wrote {out}")
         return

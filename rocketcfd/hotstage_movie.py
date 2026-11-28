@@ -69,6 +69,7 @@ def _plane(mesh, snap, th, xr, zr, h=0.03, plane="xy"):
     P = np.column_stack([X.ravel(), Z.ravel()])
     T_img = np.full(X.size, np.nan)
     p_img = np.full(X.size, np.nan)
+    r_img = np.full(X.size, np.nan)
     sol_img = np.zeros(X.size, bool)
     p_inf = float(mesh["p_inf"])
 
@@ -83,7 +84,7 @@ def _plane(mesh, snap, th, xr, zr, h=0.03, plane="xy"):
         sel = np.all((P >= lo) & (P <= hi), axis=1)
         if not sel.any():
             return
-        for arr, img in ((T, T_img), (pp, p_img)):
+        for arr, img in ((T, T_img), (pp, p_img), (rho, r_img)):
             img[sel] = RGI((a_, b_), arr, bounds_error=False, fill_value=None)(P[sel])
         sol_img[sel] = RGI((a_, b_), solid.astype(float), method="nearest", bounds_error=False, fill_value=None)(P[sel]) > 0.5
 
@@ -102,7 +103,18 @@ def _plane(mesh, snap, th, xr, zr, h=0.03, plane="xy"):
         put(a_, b_, snap[f"pp{k}_{pn}_rho"], snap[f"pp{k}_{pn}_p"], snap[f"pp{k}_{pn}_V"], mesh[f"pp{k}_{pn}_solid"],
             float(np.min(np.diff(a_))))
     sh = X.shape
-    return xs, zs, T_img.reshape(sh), p_img.reshape(sh), sol_img.reshape(sh)
+    return xs, zs, T_img.reshape(sh), p_img.reshape(sh), sol_img.reshape(sh), r_img.reshape(sh)
+
+
+def _schlieren(rho, solid, h):
+    """Numerical schlieren of a plane: |grad rho| / rho, log-scaled to 0..1 (white = steep)."""
+    r = np.where(solid | ~np.isfinite(rho), np.nan, rho)
+    fill = np.where(np.isfinite(r), r, np.nanmedian(r) if np.isfinite(r).any() else 1.0)
+    gx, gy = np.gradient(fill, h)
+    g = np.hypot(gx, gy) / np.maximum(fill, 1e-12)
+    g = np.log10(np.maximum(g, 1e-3))
+    lo, hi = np.nanpercentile(g, 40), np.nanpercentile(g, 99.7)
+    return np.where(np.isfinite(r), np.clip((g - lo) / max(hi - lo, 1e-6), 0, 1), np.nan)
 
 
 def _static_meshes(S, PB):
@@ -132,7 +144,11 @@ def _plate_rims(S, PB):
 
 
 def render_hotstage(folder, out, quantity="temperature", camera="cutaway", width=1920, height=1080, fps=30,
-                    tween=3, start=0, still_frame=None, title=None, progress=None, volume=True, plane="xy"):
+                    tween=3, start=0, still_frame=None, title=None, progress=None, volume=True, plane="xy",
+                    panels="temperature-pressure", histories=True):
+    """panels: 'temperature-pressure' (the side panels) or 'schlieren' (density-gradient
+    schlieren over gas temperature). histories: a small plot of the plates' pressure and gas
+    temperature against time, with a cursor."""
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -247,6 +263,15 @@ def render_hotstage(folder, out, quantity="temperature", camera="cutaway", width
         writer = imageio.get_writer(out, fps=fps, codec="libx264", quality=None, bitrate=None,
                                     ffmpeg_params=["-crf", "20", "-preset", "medium", "-pix_fmt", "yuv420p"])
     xs_r, zs_r = (PB.tank_top_x - 2.0, S.x_ship_aft + S.skirt_height + 2.5), (-7.0, 7.0)
+    hist = []
+    if histories:
+        try:
+            hist = HS.from_snapshots(folder)[0]
+        except Exception:                                   # noqa: BLE001
+            hist = []
+    ht = np.array([r["t"] for r in hist]) * 1e3
+    hp = np.array([r.get("plates", {}).get("p_max", np.nan) for r in hist]) / 1e3
+    hT = np.array([r.get("plates", {}).get("T_max", np.nan) for r in hist])
     peak = None
     for fi, (i, fr) in enumerate(frames):
         A = snap(i)
@@ -292,25 +317,29 @@ def render_hotstage(folder, out, quantity="temperature", camera="cutaway", width
         img3 = pl.screenshot(return_img=True)
 
         # ---- right column: the plane through the axis
-        xs, zs, Ti, Pi, Si = _plane(mesh, A, th, xs_r, zs_r, plane=plane)
+        xs, zs, Ti, Pi, Si, Ri = _plane(mesh, A, th, xs_r, zs_r, plane=plane)
         dpi = 100
         fig = plt.figure(figsize=(WP / dpi, height / dpi), dpi=dpi, facecolor=C_BG)
-        for row, (arr, cm, lab, norm) in enumerate(((Ti, "inferno", "Gas temperature [K]", matplotlib.colors.Normalize(300, 3800)),
-                                                    (Pi / 1e3, "viridis", "Pressure [kPa]", matplotlib.colors.LogNorm(0.1, 2000)))):
+        rows_ = [(Ti, "inferno", "Gas temperature [K]", matplotlib.colors.Normalize(300, 3800)),
+                 (Pi / 1e3, "viridis", "Pressure [kPa]", matplotlib.colors.LogNorm(0.1, 2000))]
+        if panels == "schlieren":
+            rows_ = [(_schlieren(Ri, Si, xs[1] - xs[0]), "bone", "Schlieren",
+                      matplotlib.colors.Normalize(0, 1)), rows_[0]]
+        for row, (arr, cm, lab, norm) in enumerate(rows_):
             ax = fig.add_axes([0.13, 0.55 - 0.47 * row + 0.03, 0.70, 0.38])
             a2 = np.where(Si, np.nan, arr)
             im = ax.imshow(a2.T, origin="lower", extent=[xs[0], xs[-1], zs[0], zs[-1]], cmap=cm, norm=norm,
                            interpolation="bilinear", aspect="equal")
             ax.imshow(np.where(Si, 1.0, np.nan).T, origin="lower", extent=[xs[0], xs[-1], zs[0], zs[-1]],
-                      cmap=matplotlib.colors.ListedColormap(["#9aa0a8"]), aspect="equal")
+                      cmap=matplotlib.colors.ListedColormap(["#6b5a48" if cm == "bone" else "#9aa0a8"]), aspect="equal")
             ax.set_facecolor(C_BG)
             for s_ in ax.spines.values():
                 s_.set_color("#30343a")
             ax.tick_params(colors="#9c9c9c", labelsize=8)
             ax.set_xlabel("x [m]", color="#9c9c9c", fontsize=8)
             ax.set_ylabel(("y" if plane == "xy" else "z") + " [m]", color="#9c9c9c", fontsize=8)
-            ax.set_title(lab + (" — through a sea-level engine and an RVac" if plane == "xy" else " — x-z plane"),
-                         color="#efefef", fontsize=9.5, loc="left")
+            ax.set_title(lab + (" — plane through a sea-level engine and an RVac" if plane == "xy" else " — x-z plane"),
+                         color="#efefef", fontsize=8.5, loc="left")
             cax = fig.add_axes([0.86, 0.55 - 0.47 * row + 0.03, 0.03, 0.38])
             cb = fig.colorbar(im, cax=cax)
             cb.ax.tick_params(colors="#9c9c9c", labelsize=7)
@@ -335,7 +364,7 @@ def render_hotstage(folder, out, quantity="temperature", camera="cutaway", width
         Td = part_stat("dome", Tv, lambda v: np.percentile(v, 99.5))
         Tt = part_stat("truss", Tv, lambda v: np.percentile(v, 99.5))
         fig = plt.figure(figsize=(width / dpi, height / dpi), dpi=dpi)
-        fig.figimage(frame, 0, 0, origin="upper")
+        fig.figimage(frame, 0, 0, origin="upper", zorder=-10)       # under the overlay axes and text
         txt = title or ("Hot staging — Starship's 6 Raptor 3s lighting on the V3 hot stage"
                         + (f", sea-level engines canted {S.sl_cant:g}° out" if S.sl_cant else "")
                         + (f", {S.sep_gap:g} m apart" if S.sep_gap else ""))
@@ -349,6 +378,27 @@ def render_hotstage(folder, out, quantity="temperature", camera="cutaway", width
         fig.text(0.012, 0.03, f"surfaces: {qlab.lower()} [{unit}]   plume: gas temperature (volume)   "
                               f"white rims: dome protection plates" + ("   (cutaway: near half see-through)" if cut else ""),
                  color="#8c8c8c", fontsize=9.5)
+        if len(ht) > 1 and np.isfinite(hp).any():
+            # the plates' pressure and gas temperature so far, with a cursor at this frame
+            for k_, (yv, col, lab_, unit_) in enumerate(((hp, "#7fd3a8", "plates: pressure", "kPa"),
+                                                         (hT, "#f5a35c", "plates: gas temperature", "K"))):
+                axh = fig.add_axes([0.03, 0.27 - 0.1 * k_, 0.2, 0.075], facecolor=(0, 0, 0, 0.35))
+                sel = ht <= t * 1e3 + 1e-9
+                axh.plot(ht, yv, color="#555a62", lw=0.8)
+                axh.plot(ht[sel], yv[sel], color=col, lw=1.6)
+                axh.axvline(t * 1e3, color="#d0d0d0", lw=0.6)
+                axh.set_xlim(ht[0], ht[-1])
+                finite = yv[np.isfinite(yv)]
+                if finite.size:
+                    axh.set_ylim(0, float(finite.max()) * 1.1)
+                axh.tick_params(colors="#9c9c9c", labelsize=7, length=2)
+                for s_ in axh.spines.values():
+                    s_.set_color("#30343a")
+                axh.set_title(f"{lab_} [{unit_}], 99.5th pct", color="#c8c8c8", fontsize=8, loc="left", pad=2)
+                if k_ == 1:
+                    axh.set_xlabel("t [ms]", color="#9c9c9c", fontsize=7, labelpad=1)
+                else:
+                    axh.set_xticklabels([])
         # colour bar for the surfaces
         cax = fig.add_axes([0.62, 0.11, 0.012, 0.3])
         nm_ = matplotlib.colors.LogNorm(*clim) if log else matplotlib.colors.Normalize(*clim)
