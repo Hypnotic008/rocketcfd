@@ -58,6 +58,8 @@ def main(argv=None):
     ap.add_argument("--booster-engines", default="centre", choices=["none", "centre", "inner"],
                     help="booster engines still firing during staging")
     ap.add_argument("--booster-throttle", type=float, default=1.0, help="their chamber pressure / rated")
+    ap.add_argument("--no-tracer", action="store_true",
+                    help="no exhaust tracer: estimate the exhaust fraction from the total enthalpy instead")
     ap.add_argument("--rho-min", type=float, default=5e-3,
                     help="gas temperature counts only above this density [kg/m^3] (thin gas: no heat)")
     ap.add_argument("--ship-engines", default="all", choices=["none", "sea-level", "all"])
@@ -155,15 +157,17 @@ def main(argv=None):
         patches += wall_patches(faces, a.wall_h, a.wall_shell, sdf=walls, region=reg, box=(a.wall_box,) * 3)
     n = np.prod([len(f) - 1 for f in faces]) + sum(int(np.prod([len(f) - 1 for f in pf])) for pf in patches)
     npt = lambda L: sum(int(np.prod([len(f) - 1 for f in pf])) for pf in L)
-    # GPU memory, measured on this solver (Nov 28, grids sharing their per-step scratch): ~60 B per
-    # cell counting the two ghost layers (state, primitives, flags), ~10 B per interior cell, ~80 B
-    # per interface ghost cell of a patch (its interpolation stencil), plus ~0.6 GB for the CUDA
-    # context, the snapshot / wall-sampler buffers and the launch caches
+    # GPU memory, measured on this solver (Nov 28, grids sharing their per-step scratch): ~64 B per
+    # cell counting the two ghost layers (state, primitives, flags), ~10 B per interior cell, ~84 B
+    # per interface ghost cell of a patch (its interpolation stencil); the exhaust tracer adds
+    # ~12 / 4 / 48 B; plus ~0.6 GB for the CUDA context, the snapshot / wall-sampler buffers and
+    # the launch caches
     sz = lambda fc, g: int(np.prod([len(f) - 1 + 2 * g for f in fc]))
     n_ghost = sz(faces, 2) + sum(sz(pf, 2) for pf in patches)
     n_int = sz(faces, 0) + sum(sz(pf, 0) for pf in patches)
     n_halo = sum(sz(pf, 2) - sz(pf, 0) for pf in patches)
-    mem_gb = (60.0 * n_ghost + 10.0 * n_int + 80.0 * n_halo + 0.6e9) / 1e9
+    tr = 0 if a.no_tracer else 1                     # the exhaust tracer: rho Y and Y, its stencils
+    mem_gb = ((64.0 + 12.0 * tr) * n_ghost + (10.0 + 4.0 * tr) * n_int + (84.0 + 48.0 * tr) * n_halo + 0.6e9) / 1e9
     gpu_gb = a.gpu_mem
     if not gpu_gb:
         try:
@@ -186,10 +190,10 @@ def main(argv=None):
     if patches:
         from rocketcfd.patches import PatchGrid
         # the grids share their per-step scratch (RK stage copy, residual, ...): ~25 % less GPU memory
-        runner = PatchGrid(faces, patches, fs, sdf=sdf, cfl=a.cfl, jets=jets, share_stage=True)
+        runner = PatchGrid(faces, patches, fs, sdf=sdf, cfl=a.cfl, jets=jets, share_stage=True, tracer=not a.no_tracer)
         s = runner.base
     else:
-        s = runner = Solver(None, None, None, fs, faces=faces, sdf=sdf, cfl=a.cfl, jets=jets)
+        s = runner = Solver(None, None, None, fs, faces=faces, sdf=sdf, cfl=a.cfl, jets=jets, tracer=not a.no_tracer)
     grids = runner.grids if patches else [runner]
     # each engine on the finest grid holding its exit: cells and the density factor that keeps
     # its mass flow and thrust on the staircased exit disk
@@ -336,8 +340,9 @@ def main(argv=None):
         el = time.time() - t0
         rate = (s.t - t_start) / max(el, 1e-9)
         eta = max(a.time - s.t, 0.0) / rate / 3600 if rate > 0 else float("nan")
+        togo = f"~{eta:.1f} h to go" if eta >= 1 else f"~{eta * 60:.0f} min to go"
         print(f"step {s.step_count:6d}  t = {s.t*1e3:7.2f} ms  ignition {thr:4.2f}  axial force: ship {Fs[0]/1e3:+9.1f} kN, "
-              f"booster {Fb[0]/1e3:+9.1f} kN   ({el:.0f} s, ~{eta:.1f} h to go)", flush=True)
+              f"booster {Fb[0]/1e3:+9.1f} kN   ({el:.0f} s, {togo})", flush=True)
         if a.checkpoint_min and time.time() - t_ckpt > 60 * a.checkpoint_min:
             checkpoint()
             t_ckpt = time.time()

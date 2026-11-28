@@ -1608,3 +1608,110 @@ def wall_cfl_kernel(lam: wp.array4d(dtype=wp.float32), ix: wp.array(dtype=wp.flo
                 wall = 1
     if wall != 0:
         out[i, j, k] = s * (1.0 / cfl_wall - 1.0 / cfl)
+
+
+# ---------------------------------------------------------------- exhaust tracer
+# A passive scalar: the exhaust mass fraction Y, conserved as rho Y (Q). Its face flux is the
+# face mass flux of the flow solver (F[0] of the split face kernels) times the upwind Y, so the
+# tracer moves with exactly the solver's mass and stays within 0..1 (first order upwind).
+@wp.kernel
+def tracer_prim_kernel(Q: wp.array3d(dtype=wp.float32), U: wp.array4d(dtype=wp.float32),
+                       Y: wp.array3d(dtype=wp.float32)):
+    i, j, k = wp.tid()
+    rho = U[0, i, j, k]
+    y = float(0.0)
+    if rho > 1.0e-30:
+        y = Q[i, j, k] / rho
+    Y[i, j, k] = wp.clamp(y, 0.0, 1.0)
+
+
+@wp.kernel
+def tracer_ib_kernel(Y: wp.array3d(dtype=wp.float32), ghost: wp.array(dtype=wp.vec3i),
+                     corner: wp.array2d(dtype=wp.vec3i), weight: wp.array2d(dtype=wp.float32)):
+    """Immersed-boundary ghost cells: the mass fraction at the image point (zero gradient)."""
+    t = wp.tid()
+    acc = float(0.0)
+    for m in range(8):
+        wm = weight[t, m]
+        if wm != 0.0:
+            c = corner[t, m]
+            acc = acc + wm * Y[c[0], c[1], c[2]]
+    gc = ghost[t]
+    Y[gc[0], gc[1], gc[2]] = acc
+
+
+@wp.kernel
+def tracer_jet_kernel(Y: wp.array3d(dtype=wp.float32), cells: wp.array(dtype=wp.vec3i),
+                      group: wp.array(dtype=wp.int32), throttle: wp.array(dtype=wp.float32)):
+    """Nozzle-exit cells hold exhaust (blended from air with the ignition ramp, as the jet state)."""
+    t = wp.tid()
+    c = cells[t]
+    Y[c[0], c[1], c[2]] = wp.clamp(throttle[group[t]], 0.0, 1.0)
+
+
+def _make_tracer_div_kernel(D: int):
+    DI = 1 if D == 0 else 0
+    DJ = 1 if D == 1 else 0
+    DK = 1 if D == 2 else 0
+
+    @wp.kernel
+    def tracer_div_kernel(F: wp.array4d(dtype=wp.float32), blk: wp.array3d(dtype=wp.int32),
+                          Y: wp.array3d(dtype=wp.float32), inv: wp.array(dtype=wp.float32), first: int,
+                          R: wp.array3d(dtype=wp.float32)):
+        """R (+)= this direction's tracer flux difference: mass flux x upwind mass fraction."""
+        i, j, k = wp.tid()
+        I = i + 2
+        J = j + 2
+        K = k + 2
+        di = wp.static(DI)
+        dj = wp.static(DJ)
+        dk = wp.static(DK)
+        ii = i
+        if wp.static(D == 1):
+            ii = j
+        if wp.static(D == 2):
+            ii = k
+        bL = (blk[I - di, J - dj, K - dk] >> wp.static(D)) & 1
+        bR = (blk[I, J, K] >> wp.static(D)) & 1
+        ml = F[0, I - di, J - dj, K - dk]
+        mr = F[0, I, J, K]
+        if bL != 0:
+            ml = 0.0
+        if bR != 0:
+            mr = 0.0
+        yc = Y[I, J, K]
+        yl = yc
+        if ml > 0.0:
+            yl = Y[I - di, J - dj, K - dk]
+        yr = yc
+        if mr < 0.0:
+            yr = Y[I + di, J + dj, K + dk]
+        acc = (ml * yl - mr * yr) * inv[ii]
+        if first != 0:
+            R[i, j, k] = acc
+        else:
+            R[i, j, k] = R[i, j, k] + acc
+
+    return tracer_div_kernel
+
+
+TRACER_DIV_KERNELS = [_make_tracer_div_kernel(d) for d in range(3)]
+
+
+@wp.kernel
+def tracer_rk_kernel(Q0: wp.array3d(dtype=wp.float32), Qa: wp.array3d(dtype=wp.float32),
+                     R: wp.array3d(dtype=wp.float32), dt: wp.array(dtype=wp.float32),
+                     dtl: wp.array3d(dtype=wp.float32), local: int, mask: wp.array3d(dtype=wp.float32),
+                     a0: float, a1: float, out: wp.array3d(dtype=wp.float32)):
+    """out = a0 Q0 + a1 (Qa + dt R) on updated cells, Q0 elsewhere (interior only)."""
+    i, j, k = wp.tid()
+    I = i + 2
+    J = j + 2
+    K = k + 2
+    if mask[i, j, k] > 0.5:
+        h = dt[0]
+        if local != 0:
+            h = dtl[i, j, k]
+        out[I, J, K] = a0 * Q0[I, J, K] + a1 * (Qa[I, J, K] + h * R[i, j, k])
+    else:
+        out[I, J, K] = Q0[I, J, K]

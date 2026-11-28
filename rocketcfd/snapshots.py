@@ -166,12 +166,16 @@ class SnapshotRecorder:
             # float32: p - p_inf overflows float16 (65504 Pa) behind a strong bow shock (Mach 2.8:
             # ~220 kPa at the stagnation point), and those cells came back as inf
             out["vol_dp"] = (sub(W[4]) - self.p_inf).float().cpu().numpy()
+            if getattr(self.s, "tracer", False):
+                out["vol_Y"] = sub(self.s.Y_buf).half().cpu().numpy()
         for k, (g, ii) in enumerate(self.patches):
             Wg = self._device_primitive(g)               # (may share a scratch buffer: copy out now)
             pi_, pj, pk = (torch.as_tensor(a_, device=Wg.device) for a_ in ii)
             subp = lambda a_: a_[pi_][:, pj][:, :, pk].half().cpu().numpy()
             out[f"p{k}_rho"], out[f"p{k}_u"], out[f"p{k}_v"], out[f"p{k}_w"] = (subp(Wg[c]) for c in range(4))
             out[f"p{k}_dp"] = (Wg[4][pi_][:, pj][:, :, pk] - self.p_inf).float().cpu().numpy()
+            if getattr(g, "tracer", False):
+                out[f"p{k}_Y"] = g.Y_buf[pi_][:, pj][:, :, pk].half().cpu().numpy()
         for k, (g, inn, ent) in enumerate(self.plane_patches):
             Wg = self._device_primitive(g)
             r = Wg[0]
@@ -189,11 +193,15 @@ class SnapshotRecorder:
                         return a_[i0][:, jj][:, torch.as_tensor(inn[2], device=r.device)]
                     out[f"pp{k}_{name}_p"] = cut(Wg[4]).float().cpu().numpy()
                     out[f"pp{k}_{name}_V"] = torch.sqrt(cut(Wg[1]) ** 2 + cut(Wg[2]) ** 2 + cut(Wg[3]) ** 2).half().cpu().numpy()
+                    if getattr(g, "tracer", False):
+                        out[f"pp{k}_{name}_Y"] = cut(g.Y_buf).half().cpu().numpy()
         if self.planes_full:
             for name, cut in (("xz", lambda a_: a_[ir][:, self.jy0][:, kr]), ("xy", lambda a_: a_[ir][:, jr][:, :, self.kz0])):
                 W = self._device_primitive()
                 out[f"p_{name}"] = cut(W[4]).float().cpu().numpy()
                 out[f"V_{name}"] = torch.sqrt(cut(W[1]) ** 2 + cut(W[2]) ** 2 + cut(W[3]) ** 2).half().cpu().numpy()
+                if getattr(self.s, "tracer", False):
+                    out[f"Y_{name}"] = cut(self.s.Y_buf).half().cpu().numpy()
         for fn in self.extras:
             out.update(fn(step, t))
         self._write(os.path.join(self.dir, f"snap_{self.k:04d}.npz"), out)

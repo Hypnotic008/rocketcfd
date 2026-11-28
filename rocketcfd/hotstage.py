@@ -60,14 +60,19 @@ def air_enthalpy(T):
             + 25.9e6 / 4500.0 * (T - 4500.0).clip(0.0, 4500.0))
 
 
-def exhaust_temperature(T_model, V2, h0_inf, h0_jet, cp_exh, dh_exh, **_):
+def exhaust_temperature(T_model, V2, h0_inf, h0_jet, cp_exh, dh_exh, f=None, **_):
     """Gas temperature of the air / exhaust mixture (numpy or torch). T_model = p / (rho R_air).
 
-    The real static enthalpy h = h_model + f dh_exh is split as f cp_exh T + (1 - f) h_air(T),
+    f: the exhaust mass fraction (from the solver's tracer when it ran with one; otherwise
+    estimated from the total enthalpy). The real static enthalpy h = h_model + f dh_exh is split
+    as f cp_exh T + (1 - f) h_air(T),
     h_air the equilibrium-air enthalpy: the thin air a starting plume shocks into the engine bay
     would read 7000+ K as an ideal gas; real air spends that energy dissociating."""
     h = CP_AIR * T_model
-    f = ((h + 0.5 * V2 - h0_inf) / (h0_jet - h0_inf)).clip(0.0, 1.0)
+    if f is None:
+        # no tracer: the exhaust fraction from the total enthalpy (wrong where the thin air was
+        # shock-heated beyond the jet's total enthalpy, e.g. by the starting plume)
+        f = ((h + 0.5 * V2 - h0_inf) / (h0_jet - h0_inf)).clip(0.0, 1.0)
     H = h + f * dh_exh
     lo = 0.0 * H
     hi = 0.0 * H + 40000.0
@@ -248,7 +253,10 @@ class WallSampler:
                 gat = [(W[c].reshape(-1)[C] * Wt).sum(1) for c in range(5)]
                 rho, u, v_, w, pp = gat
                 Tm = pp / (rho.clamp_min(1e-9) * R_AIR)
-                Tc = exhaust_temperature(Tm, u * u + v_ * v_ + w * w, **th)
+                fY = None
+                if getattr(g, "tracer", False):
+                    fY = (g.Y_buf.reshape(-1)[C] * Wt).sum(1).clamp(0.0, 1.0)
+                Tc = exhaust_temperature(Tm, u * u + v_ * v_ + w * w, f=fY, **th)
                 Tc = torch.where(rho >= th["rho_min"], Tc, torch.full_like(Tc, float("nan")))
                 ii = idx.cpu().numpy()
                 p[ii] = pp.float().cpu().numpy()

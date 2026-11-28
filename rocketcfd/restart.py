@@ -24,6 +24,8 @@ def save(runner, path):
         out[f"U{i}"] = g.U.detach().cpu().numpy().astype(np.float32)
         for d in range(3):
             out[f"f{i}_{d}"] = np.asarray(g.faces[d], float)
+        if getattr(g, "tracer", False):
+            out[f"Q{i}"] = g.Q_buf.detach().cpu().numpy().astype(np.float32)
         if g.turbulence:
             out[f"K{i}"] = g.K_buf.detach().cpu().numpy().astype(np.float32)
             out[f"O{i}"] = g.O_buf.detach().cpu().numpy().astype(np.float32)
@@ -45,6 +47,8 @@ def _read(path):
         g = dict(U=d[f"U{i}"], faces=[d[f"f{i}_{k}"] for k in range(3)])
         if f"K{i}" in d:
             g.update(K=d[f"K{i}"], O=d[f"O{i}"])
+        if f"Q{i}" in d:
+            g["Q"] = d[f"Q{i}"]
         grids.append(g)
     return grids, float(d["t"]), int(d["step"])
 
@@ -125,6 +129,8 @@ def load(runner, path, gamma=None, verbose=True, rotate_x=0.0):
         if same and not rotate_x:
             for o, n in zip(old, new):
                 n.U.copy_(torch.as_tensor(o["U"], dtype=n.dtype, device=n.device))
+                if getattr(n, "tracer", False) and "Q" in o:
+                    n.Q_buf.copy_(torch.as_tensor(o["Q"], dtype=n.dtype, device=n.device))
                 if n.turbulence and "K" in o:
                     n.K_buf.copy_(torch.as_tensor(o["K"], dtype=n.dtype, device=n.device))
                     n.O_buf.copy_(torch.as_tensor(o["O"], dtype=n.dtype, device=n.device))

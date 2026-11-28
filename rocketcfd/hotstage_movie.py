@@ -26,11 +26,13 @@ def _snaps(folder):
     return sorted(glob.glob(os.path.join(folder, "snapshots", "snap_*.npz")))
 
 
-def _gas_T(rho, dp, u, v, w, p_inf, th):
+def _gas_T(rho, dp, u, v, w, p_inf, th, Y=None):
     p = np.asarray(dp, np.float64) + p_inf
     rho = np.asarray(rho, np.float64)
     Tm = p / (np.maximum(rho, 1e-9) * HS.R_AIR)
-    T = HS.exhaust_temperature(Tm, u.astype(np.float64) ** 2 + v.astype(np.float64) ** 2 + w.astype(np.float64) ** 2, **th)
+    f = None if Y is None else np.clip(np.asarray(Y, np.float64), 0.0, 1.0)
+    T = HS.exhaust_temperature(Tm, u.astype(np.float64) ** 2 + v.astype(np.float64) ** 2 + w.astype(np.float64) ** 2,
+                               f=f, **th)
     return np.where(rho >= th["rho_min"], T, th["T_inf"]), p
 
 
@@ -47,13 +49,15 @@ class _Field:
         p_inf = float(m["p_inf"])
         out = []
         if "vol_rho" in snap:
-            T, p = _gas_T(snap["vol_rho"], snap["vol_dp"], snap["vol_u"], snap["vol_v"], snap["vol_w"], p_inf, th)
+            T, p = _gas_T(snap["vol_rho"], snap["vol_dp"], snap["vol_u"], snap["vol_v"], snap["vol_w"], p_inf, th,
+                          snap.get("vol_Y"))
             sol = m["vol_solid"]
             out.append(((m["vx"], m["vy"], m["vz"]), dict(T=_fill_solid(T, sol), p=_fill_solid(p, sol))))
         for k in range(self.np_):
             if f"p{k}_rho" not in snap:
                 continue
-            T, p = _gas_T(snap[f"p{k}_rho"], snap[f"p{k}_dp"], snap[f"p{k}_u"], snap[f"p{k}_v"], snap[f"p{k}_w"], p_inf, th)
+            T, p = _gas_T(snap[f"p{k}_rho"], snap[f"p{k}_dp"], snap[f"p{k}_u"], snap[f"p{k}_v"], snap[f"p{k}_w"], p_inf, th,
+                          snap.get(f"p{k}_Y"))
             sol = m[f"p{k}_solid"]
             out.append(((m[f"p{k}_x"], m[f"p{k}_y"], m[f"p{k}_z"]), dict(T=_fill_solid(T, sol), p=_fill_solid(p, sol))))
         return out
@@ -73,11 +77,12 @@ def _plane(mesh, snap, th, xr, zr, h=0.03, plane="xy"):
     sol_img = np.zeros(X.size, bool)
     p_inf = float(mesh["p_inf"])
 
-    def put(a_, b_, rho, pp, V, solid, hcell):
+    def put(a_, b_, rho, pp, V, solid, hcell, Y=None):
         pp = np.asarray(pp, np.float64)
         rho = np.asarray(rho, np.float64)
         V = np.asarray(V, np.float64)
-        T = HS.exhaust_temperature(pp / (np.maximum(rho, 1e-9) * HS.R_AIR), V * V, **th)
+        f = None if Y is None else np.clip(np.asarray(Y, np.float64), 0.0, 1.0)
+        T = HS.exhaust_temperature(pp / (np.maximum(rho, 1e-9) * HS.R_AIR), V * V, f=f, **th)
         T = np.where(rho >= th["rho_min"], T, th["T_inf"])
         lo = np.array([a_[0], b_[0]]) - 0.51 * hcell
         hi = np.array([a_[-1], b_[-1]]) + 0.51 * hcell
@@ -91,7 +96,7 @@ def _plane(mesh, snap, th, xr, zr, h=0.03, plane="xy"):
     pn = plane
     if f"p_{pn}" in snap:
         put(mesh["x"], mesh["y" if pn == "xy" else "z"], snap[f"rho_{pn}"], snap[f"p_{pn}"], snap[f"V_{pn}"],
-            mesh[f"solid_{pn}"], 0.0)
+            mesh[f"solid_{pn}"], 0.0, snap.get(f"Y_{pn}"))
     n = int(mesh.get("n_plane_patches", 0))
     order = []
     for k in range(n):
@@ -101,7 +106,7 @@ def _plane(mesh, snap, th, xr, zr, h=0.03, plane="xy"):
     for _, k in sorted(order):                                  # coarse first, finest last
         a_, b_ = mesh[f"pp{k}_{pn}_a"], mesh[f"pp{k}_{pn}_b"]
         put(a_, b_, snap[f"pp{k}_{pn}_rho"], snap[f"pp{k}_{pn}_p"], snap[f"pp{k}_{pn}_V"], mesh[f"pp{k}_{pn}_solid"],
-            float(np.min(np.diff(a_))))
+            float(np.min(np.diff(a_))), snap.get(f"pp{k}_{pn}_Y"))
     sh = X.shape
     return xs, zs, T_img.reshape(sh), p_img.reshape(sh), sol_img.reshape(sh), r_img.reshape(sh)
 

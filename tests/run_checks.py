@@ -83,6 +83,11 @@ def check_impingement():
     return 0.85 <= r <= 1.05, f"Mach 3 jet on a wall at 2 D: centre pressure / jet pitot pressure {r:.3f} (measured 0.9-1.0)"
 
 
+def check_tracer():
+    import exhaust_tracer as et
+    return et.main(), "exhaust tracer: bounded 0..1, conserves the nozzle's exhaust mass, identical with shared stage buffers"
+
+
 def check_adapt():
     import adapt_budget as ab
     ok = ab.main()
@@ -126,7 +131,7 @@ def check_split_residual():
     return worst < 1e-4, f"split face/divergence residual vs fused kernel: worst relative difference {worst:.1e} (<1e-4)"
 
 
-CHECKS = dict(backends=check_backends, split_residual=check_split_residual, vortex=check_vortex, weno=check_weno, adapt=check_adapt, hotstage=check_hotstage, share_stage=check_share_stage, impingement=check_impingement,
+CHECKS = dict(backends=check_backends, split_residual=check_split_residual, vortex=check_vortex, weno=check_weno, adapt=check_adapt, hotstage=check_hotstage, share_stage=check_share_stage, impingement=check_impingement, tracer=check_tracer,
               shocks=check_shocks, low_mach=check_low_mach,
               patch_blasius=check_patch_blasius, patch_sphere=check_patch_sphere, carbuncle=check_carbuncle,
               patch_turbulent=check_patch_turbulent)

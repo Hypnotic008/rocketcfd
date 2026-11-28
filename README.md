@@ -669,13 +669,30 @@ them (see the commands).
   per cent. A 24 cm throat would need ~1 cm cells, and the injector (hundreds of coaxial
   elements, millimetre scale) is far below any grid.
 
+**Exhaust tracer** (`Solver(tracer=True)`, on in the hot-staging case; `--no-tracer` turns it
+off). The solver carries the exhaust mass fraction Y as a passive scalar.
+
+- **Transport.** ρY is fluxed with the solver's own face mass flux times the upwind Y, so it moves
+  with exactly the solver's mass and stays within 0..1.
+- **Boundaries.** The nozzle exits hold Y = 1, ramped with the ignition. At walls Y takes the
+  value at the image point; at the domain edges, air (Y = 0).
+- **Patch grids.** Coupled like the turbulence variables, with interpolated interface cells and
+  averaged covered cells.
+- **Outputs.** The wall temperatures, the snapshots (planes and volumes) and the film use the
+  tracer's Y as the exhaust fraction, instead of the total-enthalpy estimate below.
+- **Check** (`tests/exhaust_tracer.py`). A nozzle jet keeps Y in 0..1, Y = 1.000 in its core and 0
+  in the far air, and the exhaust mass in the domain is within 0.3 % of the nozzle's mass flow
+  times the time. On a patch grid it is identical with and without shared buffers.
+- **Cost.** About 25 % more GPU memory; the run's memory estimate includes it.
+
 **Temperature.** The solver carries one gas (γ 1.4), so the exhaust stores its internal energy
 the wrong way. Read raw, the gas where the plume stops on the dome would show ~5000 K instead of
 Raptor's ~3600 K stagnation temperature. `rocketcfd.hotstage.exhaust_temperature` recovers the
 temperature from the enthalpy instead:
 
-- the exhaust fraction comes from the total enthalpy, which is conserved through mixing and
-  shocks;
+- the exhaust fraction is the tracer's Y. Without the tracer it is estimated from the total
+  enthalpy, which is conserved through mixing and shocks but wrong where the thin air was
+  shock-heated beyond the jet's own total enthalpy;
 - the temperature then uses the exhaust's heat capacity for the exhaust part, and the enthalpy
   of equilibrium air (O2 and N2 dissociation) for the air part;
 - this is exact at the nozzle exit and at stagnation.

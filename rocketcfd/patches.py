@@ -281,7 +281,7 @@ class PatchGrid:
 
         def stage_scratch(name, shape, dt=None):
             if name not in stage:
-                size = {"U1": 5 * mx, "R": 5 * n_int, "S": mx}.get(name, n_int)
+                size = {"U1": 5 * mx, "R": 5 * n_int, "S": mx, "Q1": mx}.get(name, n_int)
                 stage[name] = torch.zeros(size, dtype=dt or dtype, device=self.device)
             return stage[name][:int(np.prod(shape))].view(shape)
         if share_stage:
@@ -449,10 +449,12 @@ class PatchGrid:
                 d5=torch.as_tensor((5 * co[p] + dst).astype(np.int32), device=dev),
                 s5=as_i(s5), sstr=as_i(sstr),
                 w=torch.as_tensor(np.concatenate(ws).astype(np.float32), device=dev))
-            if s.turbulence:                         # 1-component buffers (K, O): only with a model
+            if s.turbulence or s.tracer:             # 1-component buffers (K, O, Y): only when used
                 self.gather[p].update(d1=torch.as_tensor((co[p] + dst).astype(np.int32), device=dev),
                                       loc=torch.as_tensor(dst.astype(np.int64), device=dev), s1=as_i(s1))
             s._iface = self._make_hook(p)
+            if s.tracer:
+                s._iface_tracer = self._make_tracer_hook(p)
         # --- covered coarse cells and their fine-cell averages; ownership for the loads
         self.restrict = []
         self.n_covered = 0
@@ -508,7 +510,7 @@ class PatchGrid:
                 start=torch.as_tensor(start, device=dev),
                 s5=torch.as_tensor((5 * co[r["c"]] + sc[sel]).astype(np.int32), device=dev),
                 w=torch.as_tensor(ww[sel].astype(np.float32), device=dev))
-            if grids[0].turbulence:
+            if grids[0].turbulence or grids[0].tracer:
                 ent.update(d1=torch.as_tensor((co[g] + r["dcell"][keep]).astype(np.int32), device=dev),
                            s1=torch.as_tensor((co[r["c"]] + sc[sel]).astype(np.int32), device=dev))
             packed.append(ent)
@@ -598,6 +600,17 @@ class PatchGrid:
                     s.O1_buf.view(-1)[loc] = s.O_buf.reshape(-1)[loc]
         return hook
 
+    def _make_tracer_hook(self, p):
+        def hook(s):
+            G = self.gather[p]
+            v = self._warp_views(G)
+            if "zs" not in G:
+                G["zs"] = torch.zeros_like(G["sstr"])
+                G.pop("_wv", None)
+                v = self._warp_views(G)
+            s._L(self._gk, G["n"], [self._wbuf("Y"), 1, v["d1"], 0, v["s1"], v["zs"], v["w"]])
+        return hook
+
     def _wbuf(self, name):
         if not hasattr(self, "_wbufs"):
             self._wbufs = {}
@@ -616,6 +629,8 @@ class PatchGrid:
             if s0.turbulence:
                 for name in ("K", "O"):
                     s0._L(self._rk, r["n"], [self._wbuf(name), 1, v["d1"], 0, v["start"], v["s1"], 0, v["w"]])
+            if s0.tracer:
+                s0._L(self._rk, r["n"], [self._wbuf("Q"), 1, v["d1"], 0, v["start"], v["s1"], 0, v["w"]])
 
     # ------------------------------------------------------------ solve
     def _prime(self):
