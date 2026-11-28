@@ -81,6 +81,11 @@ def main(argv=None):
     from rocketcfd.output import write_vtk
 
     os.makedirs(a.out, exist_ok=True)
+    if a.resume and not a.no_tracer and os.path.exists(os.path.join(a.out, "restart.npz")):
+        with np.load(os.path.join(a.out, "restart.npz")) as d_:
+            if "Q0" not in d_.files:
+                print("resume: the run was started without the exhaust tracer: continuing without it")
+                a.no_tracer = True
     T, p, rho, c = atmosphere(a.alt)
     V = a.mach * c
     al = np.radians(a.aoa)
@@ -230,7 +235,8 @@ def main(argv=None):
             raise SystemExit(f"--resume: no {rst_path}")
         kind = restart.load(runner, rst_path)
         if kind != "exact":
-            raise SystemExit("--resume needs the same options as the run that wrote restart.npz (the grids differ)")
+            raise SystemExit("--resume needs the same options as the run that wrote restart.npz (the grids differ). "
+                             "A run started before the Nov 28 update used 48-cell wall tiles: add --wall-box 48.")
         print(f"resuming at t = {s.t * 1e3:.2f} ms, step {s.step_count}")
     wall._merged = not a.resume                     # (only a resumed run merges with the files in --out)
     hooks = []
