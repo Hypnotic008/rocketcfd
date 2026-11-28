@@ -31,7 +31,27 @@ guessed aero coefficients in CatchSim (`quatsim/aero.py`).
 | Engine plumes (nozzle-exit inflow), landing burns (`--engines`), hot staging (`cases/hot_staging.py`) | done, underexpanded-jet check |
 | Probes (time histories, spectra), restarts across grids / physics | done |
 
-### What changed in the latest round (Nov 27)
+### What changed in the latest round (Nov 28: hot staging)
+
+* **Hot staging rebuilt** (see [Hot staging](#hot-staging)):
+  - the V3 truss of round tubes;
+  - the six-plate flower round the apex disc;
+  - the ship's 3.2 m aft skirt enclosing all six engines;
+  - Raptor 3 engines from a 1-D methalox nozzle sized to the rated thrust;
+  - engine cant and separation gap options;
+  - gas pressure and temperature on every part, with a report, a run comparison and a film.
+* **Exhaust tracer.** The exhaust mass fraction is carried as a passive scalar with the solver's
+  own mass flux (conserved to 0.3 %), so gas temperatures use the real exhaust share.
+* **About 40 % less GPU memory for patch runs.** The grids share their per-step scratch
+  (`share_stage`, results unchanged bit for bit). The turbulence stencils are built only with a
+  turbulence model, and the tiles are larger. A 6 GB card now holds ~28 M hot-staging cells
+  with the tracer.
+* **Long runs.** A memory check before the run starts, checkpoints every 30 min with `--resume`,
+  the hours to go in the log, and reports and films from a stopped run's snapshots.
+* **Plume-impingement check.** A Mach 3 jet on a wall gives 0.957 of the pitot pressure, against
+  0.9-1.0 measured.
+
+### Earlier round (Nov 27)
 
 * **LES numerics as in NASA LAVA.** `--scheme weno5z` gives fifth-order WENO-Z reconstruction:
   4-6x less error on smooth vortical flow, a sharper Sod shock tube, and the same Mach 4 bow
