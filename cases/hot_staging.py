@@ -44,6 +44,15 @@ def main(argv=None):
                     help="and a finer shell on the dome, plates, truss and ship's engines / aft end [m]")
     ap.add_argument("--wall-shell", type=float, default=0.25, help="thickness of that shell [m]")
     ap.add_argument("--snap-patch-cells", type=float, default=6.0, help="cap on the 3-D snapshot patch cells [M]")
+    ap.add_argument("--checkpoint-min", type=float, default=30.0,
+                    help="write restart.npz, the wall data and loads.json every this many minutes (0: only at the end)")
+    ap.add_argument("--resume", action="store_true",
+                    help="continue the run in --out from its restart.npz (same options; snapshots and probes append)")
+    ap.add_argument("--gpu-mem", type=float, default=0.0,
+                    help="GPU memory to plan for [GB] (default: the card's, as CUDA reports it)")
+    ap.add_argument("--allow-oversubscribe", action="store_true",
+                    help="start even if the grid needs more GPU memory than the card has (Windows then pages GPU "
+                         "memory through system RAM: 10-30x slower)")
     ap.add_argument("--growth", type=float, default=1.12)
     ap.add_argument("--booster-engines", default="centre", choices=["none", "centre", "inner"],
                     help="booster engines still firing during staging")
@@ -143,12 +152,32 @@ def main(argv=None):
         reg = ((PB.tank_top_x - 0.3, -S.radius - 0.6, -S.radius - 0.6),
                (S.x_ship_aft + S.skirt_height + 0.3, S.radius + 0.6, S.radius + 0.6))
         patches += wall_patches(faces, a.wall_h, a.wall_shell, sdf=walls, region=reg, box=(48, 48, 48))
+    n = np.prod([len(f) - 1 for f in faces]) + sum(int(np.prod([len(f) - 1 for f in pf])) for pf in patches)
+    npt = lambda L: sum(int(np.prod([len(f) - 1 for f in pf])) for pf in L)
+    # GPU memory, measured on this solver (Nov 28): ~150 B per cell counting each grid's two
+    # layers of ghost cells (state, stage copy, primitives, residual, the coupling stencils), plus
+    # ~0.6 GB for the CUDA context, the snapshot / wall-sampler buffers and the launch caches
+    n_ghost = np.prod([len(f) + 3 for f in faces]) + sum(int(np.prod([len(f) + 3 for f in pf])) for pf in patches)
+    mem_gb = (150.0 * n_ghost + 0.6e9) / 1e9
+    gpu_gb = a.gpu_mem
+    if not gpu_gb:
+        try:
+            import torch
+            gpu_gb = torch.cuda.get_device_properties(0).total_memory / 1e9 if torch.cuda.is_available() else 0.0
+        except Exception:                                    # noqa: BLE001
+            gpu_gb = 0.0
+    fits = "" if not gpu_gb else (f" of {gpu_gb:.1f} GB: fits" if mem_gb <= 0.8 * gpu_gb else
+                                  f" of {gpu_gb:.1f} GB: TOO BIG (keep it under ~{0.8 * gpu_gb:.1f} GB)")
+    print(f"{n/1e6:.2f} M cells ({len(patches)} patches: hot-stage cylinder {npt(ring_patches)/1e6:.2f} M, "
+          f"wall shell {npt(patches[len(ring_patches):])/1e6:.2f} M), ~{mem_gb:.1f} GB GPU memory{fits}")
     if a.dry_run:
-        n = np.prod([len(f) - 1 for f in faces]) + sum(int(np.prod([len(f) - 1 for f in pf])) for pf in patches)
-        npt = lambda L: sum(int(np.prod([len(f) - 1 for f in pf])) for pf in L)
-        print(f"{n/1e6:.2f} M cells ({len(patches)} patches: hot-stage cylinder {npt(ring_patches)/1e6:.2f} M, "
-              f"wall shell {npt(patches[len(ring_patches):])/1e6:.2f} M), ~{n * 115 / 2**30:.1f} GB GPU memory")
         return None
+    if gpu_gb and mem_gb > 0.8 * gpu_gb and not a.allow_oversubscribe:
+        raise SystemExit(
+            f"the grid needs ~{mem_gb:.1f} GB of GPU memory and the card has {gpu_gb:.1f} GB (with the display and "
+            f"Windows on it, plan on ~80 %). Over that, Windows pages GPU memory through system RAM and the run is "
+            f"10-30x slower. Use coarser --ring-h / --wall-h or a thinner --wall-shell (python cases/hot_staging.py "
+            f"--dry-run ... to size it), or pass --allow-oversubscribe.")
     if patches:
         from rocketcfd.patches import PatchGrid
         runner = PatchGrid(faces, patches, fs, sdf=sdf, cfl=a.cfl, jets=jets)
@@ -184,18 +213,30 @@ def main(argv=None):
     print(f"exhaust temperature model: cp_exh {thermo['cp_exh']:.0f} J/kg/K, gas temperature where rho > {a.rho_min:g} kg/m^3")
     wall = HS.WallSampler(grids, HS.part_meshes(S, PB, h=0.06), thermo, S,
                           folder=os.path.join(a.out, "snapshots") if a.snapshots else a.out)
+    from rocketcfd import restart
+    rst_path = os.path.join(a.out, "restart.npz")
+    if a.resume:
+        if not os.path.exists(rst_path):
+            raise SystemExit(f"--resume: no {rst_path}")
+        kind = restart.load(runner, rst_path)
+        if kind != "exact":
+            raise SystemExit("--resume needs the same options as the run that wrote restart.npz (the grids differ)")
+        print(f"resuming at t = {s.t * 1e3:.2f} ms, step {s.step_count}")
+    wall._merged = not a.resume                     # (only a resumed run merges with the files in --out)
     hooks = []
     if a.snapshots:
         from rocketcfd.snapshots import SnapshotRecorder
         rec = SnapshotRecorder(s, a.out, q, p, ((-1.5, -8.0, -8.0), (S.x_nose + 1.0, 8.0, 8.0)),
                                half=18.0, volume_stride=a.snap_volume, patches=grids[1:],
                                volume_patches=[g_ for g_ in grids[1:1 + len(ring_patches)]],
-                               max_patch_cells=a.snap_patch_cells * 1e6, planes_full=True)
+                               max_patch_cells=a.snap_patch_cells * 1e6, planes_full=True, keep_existing=a.resume)
         rec.extras.append(wall.record)
-        rec.record(0, 0.0)
+        if not a.resume:
+            rec.record(0, 0.0)
         hooks.append((max(1, nsteps // a.snapshots), rec.record))
     else:
-        wall.record(0, 0.0)
+        if not a.resume:
+            wall.record(0, 0.0)
         hooks.append((max(1, nsteps // 300), wall.record))
     prb = None
     if a.probes:
@@ -210,7 +251,10 @@ def main(argv=None):
                "ship aft, outside": (S.x_ship_aft + 4.0, S.radius + 2.0, 0.0),
                "behind the ship's flap": (S.x_ship_aft + 13.0, S.radius + 2.0, 0.0)}
         prb = ProbeRecorder(runner, list(pts.values()), a.out, names=list(pts))
-        hooks.append((1, prb.record))
+        if a.resume and os.path.exists(os.path.join(a.out, "probes.npz")):
+            prb._saved = 1                                   # append to the earlier part's file
+        # every ~20 us of flow (50 kHz), not every step: each sample makes the CPU wait for the GPU
+        hooks.append((max(1, int(round(2e-5 / dt_est))), prb.record))
     snap = None
     if hooks:
         import math
@@ -233,16 +277,47 @@ def main(argv=None):
         return thr
 
     hist = []
+    if a.resume and os.path.exists(os.path.join(a.out, "loads.json")):
+        with open(os.path.join(a.out, "loads.json")) as fh:
+            hist = [tuple(r) for r in json.load(fh).get("history", []) if r[1] <= s.t + 1e-12]
     t0 = time.time()
+    t_ckpt = time.time()
+    meta = dict(alt=a.alt, mach=a.mach, ring=a.ring, ring_h=a.ring_h, wall_h=a.wall_h, ignition=a.ignition,
+                sl_cant=a.sl_cant, vac_cant=a.vac_cant, gap=a.gap,
+                booster_engines=a.booster_engines, ship_engines=a.ship_engines, **thermo)
+
+    def write_loads():
+        res = dict(condition=dict(alt=a.alt, mach=a.mach, aoa=a.aoa, V=V, q=q, p=p, rho=rho, T=T),
+                   geometry=dict(ring=a.ring, sl_cant=a.sl_cant, vac_cant=a.vac_cant, gap=a.gap),
+                   grid=dict(h=a.h, ring=a.ring, ring_h=a.ring_h, wall_h=a.wall_h,
+                             cells=int(sum(np.prod(g_.n) for g_ in grids)), steps=s.step_count,
+                             wall_s=time.time() - t0, solver="explicit time-accurate"),
+                   jets=dict(n=len(jets), ship=n_ship, ignition=a.ignition, engines=engine_info),
+                   history=hist)
+        with open(f"{a.out}/loads.json", "w") as fh:
+            json.dump(res, fh, indent=1, default=float)
+        return res
+
+    def checkpoint():
+        tmp = rst_path[:-4] + "_tmp.npz"
+        restart.save(runner, tmp)
+        os.replace(tmp, rst_path)
+        if prb is not None:
+            prb.save()
+        wall.save(a.out, meta=meta, vtk=False)
+        write_loads()
+        print(f"checkpoint: {rst_path} at t = {s.t * 1e3:.2f} ms (continue with the same command plus --resume)",
+              flush=True)
     x_split = S.x_aft - 0.05 if a.gap < 0.4 else S.x_aft + 0.02         # (the RVacs hang 0.3 m below the ship)
     parts = {"ship": (0, x_split, 1e9), "booster": (0, -10.0, x_split)}
     REF = dict(S_ref=63.6, L_ref=72.3, x_ref=(0.4 * 72.3, 0.0, 0.0))
     done = 0
+    t_start = s.t
     while s.t < a.time - 1e-12:
         # the step count is an estimate (the plume's speed of sound sets dt): run to the time
         k = chunk
         if done:
-            k = max(1, min(chunk, int(np.ceil((a.time - s.t) / (s.t / done)))))
+            k = max(1, min(chunk, int(np.ceil((a.time - s.t) / ((s.t - t_start) / done)))))
         thr = set_throttle(s.t)
         if patches:
             runner.run_explicit(k, chunk=k, first_order_steps=50, time_accurate=True, snapshot=snap)
@@ -252,33 +327,29 @@ def main(argv=None):
         ld = runner.loads(**REF, parts=parts)
         Fs, Fb = ld["parts"]["ship"]["F"], ld["parts"]["booster"]["F"]
         hist.append((s.step_count, s.t, thr, float(Fs[0]), float(Fb[0])))
+        el = time.time() - t0
+        rate = (s.t - t_start) / max(el, 1e-9)
+        eta = (a.time - s.t) / rate / 3600 if rate > 0 else float("nan")
         print(f"step {s.step_count:6d}  t = {s.t*1e3:7.2f} ms  ignition {thr:4.2f}  axial force: ship {Fs[0]/1e3:+9.1f} kN, "
-              f"booster {Fb[0]/1e3:+9.1f} kN   ({time.time()-t0:.0f} s)", flush=True)
+              f"booster {Fb[0]/1e3:+9.1f} kN   ({el:.0f} s, ~{eta:.1f} h to go)", flush=True)
+        if a.checkpoint_min and time.time() - t_ckpt > 60 * a.checkpoint_min:
+            checkpoint()
+            t_ckpt = time.time()
     if prb is not None:
         prb.save()
     if a.snapshots:
         rec.close()
-    wall.save(a.out, meta=dict(alt=a.alt, mach=a.mach, ring=a.ring, ring_h=a.ring_h, wall_h=a.wall_h, ignition=a.ignition,
-                               sl_cant=a.sl_cant, vac_cant=a.vac_cant, gap=a.gap,
-                               booster_engines=a.booster_engines, ship_engines=a.ship_engines, **thermo))
+    wall.save(a.out, meta=meta)
     f = runner.fields(0) if patches else s.fields()
     write_vtk(f, f"{a.out}/flow.vtk")
     if patches:
         runner.write_patches_vtm(f"{a.out}/flow_patches.vtm")
-    from rocketcfd import restart
-    restart.save(runner, f"{a.out}/restart.npz")
+    restart.save(runner, rst_path)
     from rocketcfd.visual3d import surface_pressure, write_vtk_surface
     xyz, tris, cp_s = surface_pressure(s, q, ((-1.5, -9.0, -9.0), (S.x_nose + 0.5, 9.0, 9.0)),
                                        grids=runner.grids if patches else None)
     write_vtk_surface(f"{a.out}/surface_cp.vtk", xyz, tris, cp_s)
-    res = dict(condition=dict(alt=a.alt, mach=a.mach, aoa=a.aoa, V=V, q=q, p=p, rho=rho, T=T),
-               geometry=dict(ring=a.ring, sl_cant=a.sl_cant, vac_cant=a.vac_cant, gap=a.gap),
-               grid=dict(h=a.h, ring=a.ring, ring_h=a.ring_h, wall_h=a.wall_h, cells=int(sum(np.prod(g_.n) for g_ in grids)), steps=s.step_count,
-                         wall_s=time.time() - t0, solver="explicit time-accurate"),
-               jets=dict(n=len(jets), ship=n_ship, ignition=a.ignition, engines=engine_info),
-               history=hist)
-    with open(f"{a.out}/loads.json", "w") as fh:
-        json.dump(res, fh, indent=1, default=float)
+    res = write_loads()
     print(f"wrote {a.out}: flow.vtk, surface_cp.vtk, loads.json, hotstage.json, hotstage_peaks.npz, hotstage_*.vtk"
           + (", snapshots/" if a.snapshots else ""))
     return res

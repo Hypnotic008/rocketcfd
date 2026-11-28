@@ -18,7 +18,7 @@ NG = 2
 
 class SnapshotRecorder:
     def __init__(self, solver, folder, q_inf, p_inf, region, half=15.0, volume_stride=0, patches=None,
-                 max_patch_cells=8e6, planes_full=False, volume_patches=None):
+                 max_patch_cells=8e6, planes_full=False, volume_patches=None, keep_existing=False):
         from skimage.measure import marching_cubes
         self.s = solver
         # planes_full: pressure (float32) and speed on the axis planes too, not only density
@@ -28,9 +28,13 @@ class SnapshotRecorder:
         self.extras = []
         self.dir = os.path.join(folder, "snapshots")
         os.makedirs(self.dir, exist_ok=True)
-        for f in os.listdir(self.dir):
+        n_old = 0
+        for f in sorted(os.listdir(self.dir)):
             if f.startswith("snap_"):
-                os.remove(os.path.join(self.dir, f))
+                if keep_existing:                # a resumed run: carry on numbering after them
+                    n_old += 1
+                else:
+                    os.remove(os.path.join(self.dir, f))
         self.q, self.p_inf = q_inf, p_inf
         ax = solver.axes
         shape = solver.phi.shape
@@ -124,7 +128,7 @@ class SnapshotRecorder:
             self.plane_patches.append((g, inn, ent))
         mesh["n_plane_patches"] = len(self.plane_patches)
         np.savez_compressed(os.path.join(self.dir, "mesh.npz"), **mesh)
-        self.k = 0
+        self.k = n_old
 
     def _device_primitive(self, s=None):
         s = self.s if s is None else s

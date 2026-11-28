@@ -461,8 +461,18 @@ python tests/run_checks.py      # quick verification cases with PASS / FAIL
 
 ### Sizing for the GPU
 
-Warp kernels: about 115 B per cell inviscid explicit, +25 B implicit, ~200 B with SST (`--dry-run`
-prints the estimate), so a 6 GB card holds ~40 M inviscid cells. The inviscid booster setup with
+Warp kernels: about 115 B per cell for the state arrays of one grid, inviscid explicit (+25 B
+implicit, ~200 B with SST).
+
+Patch runs need more. Measured on 28 Nov: ~150 B per cell counting each patch's two layers of
+ghost cells, ~200 B per interior cell for small patches. That covers the stage copy, the
+primitives, the residual and the coupling stencils between grids. Add ~0.6 GB for the CUDA
+context and the snapshot buffers.
+
+So a 6 GB card, shared with the display under Windows, holds ~17-20 M cells of a patch run.
+Above the card's memory, Windows pages GPU memory through system RAM without an error, and a
+run gets 10-30x slower. `cases/hot_staging.py` prints the corrected estimate and refuses to start
+a grid that does not fit (`--allow-oversubscribe` overrides). The inviscid booster setup with
 6 cm patches is 5.5 M cells (~0.7 GB); with a 3 cm boundary-layer shell for RANS, 22 M (~4 GB).
 `--profile 20` times explicit steps, implicit iterations and the load integration on your GPU
 with a per-kernel breakdown.
@@ -689,6 +699,14 @@ At the end of the run:
 `python -m rocketcfd.hotstage report <run>` makes the history, per-plate and top-down dome-map
 figures plus `summary.json`.
 
+**Long runs.**
+
+- Every 30 minutes (`--checkpoint-min`) the run writes `restart.npz`, the wall data and
+  `loads.json`. Stop it at any time and continue it with the same command plus `--resume`; the
+  snapshots and probes carry on.
+- The report and the film also work from the snapshots of a run that was stopped.
+- The log shows the hours to go.
+
 **Grid.** `--ring-h` refines a cylinder (r < 6 m) from below the dome to above the ship's bells:
 the gap, and the plume leaving between the tubes. `--wall-h` adds a finer shell (`--wall-shell`
 thick) on the dome, the plates, the truss and the ship's aft end and engines.
@@ -698,8 +716,9 @@ python -m rocketcfd.engines                                         # the engine
 python cases/hot_staging.py --dry-run --h 0.4 --ring-h 0.08 --wall-h 0.04 --wall-shell 0.2
 # preview (~1.5 M cells, minutes on the GPU)
 python cases/hot_staging.py --h 0.4 --ring-h 0.1 --time 0.03 --snapshots 60 --snap-volume 2 --probes --out results/hot_staging_preview
-# main run: 8 cm cylinder + 4 cm wall shell, 50 ms (20 ms ignition ramp + 30 ms at full thrust)
-python cases/hot_staging.py --h 0.4 --ring-h 0.08 --wall-h 0.04 --wall-shell 0.2 --time 0.05 --snapshots 150 --snap-volume 2 --probes --out results/hot_staging
+# main run for a 6 GB card: 7 cm cylinder + 4 cm wall shell (18.6 M cells, ~4.3 GB), 70 ms
+# (20 ms ignition ramp + 50 ms at full thrust)
+python cases/hot_staging.py --h 0.4 --ring-h 0.07 --wall-h 0.04 --wall-shell 0.25 --time 0.07 --snapshots 200 --snap-volume 2 --probes --out results/hot_staging
 python -m rocketcfd.hotstage report results/hot_staging
 python -m rocketcfd.cinematic results/hot_staging --mode hotstage --tween 3                          # temperature, cutaway
 python -m rocketcfd.cinematic results/hot_staging --mode hotstage --tween 3 --quantity pressure

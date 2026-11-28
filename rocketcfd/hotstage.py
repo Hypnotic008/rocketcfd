@@ -260,36 +260,32 @@ class WallSampler:
         with np.errstate(invalid="ignore"):
             self.peak_p = np.fmax(self.peak_p, p)
             self.peak_T = np.fmax(self.peak_T, T)
-        row = dict(step=int(step), t=float(t))
-        for k, name in enumerate(self.names + ["plates"]):
-            if name == "plates":
-                sel = np.zeros(self.n, bool)
-                for j, nm in enumerate(self.names):
-                    if "plate" in nm:
-                        sel[self.split[j]:self.split[j + 1]] = True
-            else:
-                sel = np.zeros(self.n, bool)
-                sel[self.split[k]:self.split[k + 1]] = True
-            sel &= np.isfinite(p) & (self.weight > 0)
-            if not sel.any():
-                continue
-            w = self.weight[sel]
-            r = dict(p_max=float(np.percentile(p[sel], 99.5)), p_mean=float((p[sel] * w).sum() / w.sum()))
-            st = sel & np.isfinite(T)
-            if st.any():
-                wt = self.weight[st]
-                # mean over the whole part: thin-gas points count at the ambient temperature
-                Tf = np.where(np.isfinite(T), T, self.thermo.get("T_inf", 230.0))[sel]
-                r.update(T_max=float(np.percentile(T[st], 99.5)), T_mean=float((Tf * w).sum() / w.sum()))
-            row[name] = r
-        self.history.append(row)
+        self.history.append(part_stats(self.names, self.split, self.weight, p, T, step, t,
+                                       self.thermo.get("T_inf", 230.0)))
         return dict(hs_p=p, hs_T=T.astype(np.float16))
 
-    def save(self, folder, meta=None):
-        np.savez_compressed(os.path.join(folder, "hotstage_peaks.npz"), peak_p=self.peak_p, peak_T=self.peak_T, **self.mesh)
-        with open(os.path.join(folder, "hotstage.json"), "w") as fh:
-            json.dump(dict(meta=meta or {}, parts=self.names, history=self.history), fh, indent=1, default=float)
-        self.write_vtk(folder)
+    def save(self, folder, meta=None, vtk=True):
+        # a resumed run: merge with what the earlier part wrote
+        pk = os.path.join(folder, "hotstage_peaks.npz")
+        js = os.path.join(folder, "hotstage.json")
+        hist = self.history
+        if not getattr(self, "_merged", False) and os.path.exists(js) and self.history:
+            with open(js) as fh:
+                old = json.load(fh).get("history", [])
+            t0 = self.history[0]["t"]
+            self._old_hist = [r for r in old if r["t"] < t0 - 1e-12]
+            if os.path.exists(pk):
+                with np.load(pk) as d:
+                    if d["peak_p"].shape == self.peak_p.shape:
+                        self.peak_p = np.fmax(self.peak_p, d["peak_p"])
+                        self.peak_T = np.fmax(self.peak_T, d["peak_T"])
+            self._merged = True
+        hist = getattr(self, "_old_hist", []) + self.history
+        np.savez_compressed(pk, peak_p=self.peak_p, peak_T=self.peak_T, **self.mesh)
+        with open(js, "w") as fh:
+            json.dump(dict(meta=meta or {}, parts=self.names, history=hist), fh, indent=1, default=float)
+        if vtk:
+            self.write_vtk(folder)
 
     def write_vtk(self, folder):
         """hotstage_<part>.vtk surfaces with the peak pressure and temperature (ParaView)."""
@@ -308,6 +304,56 @@ class WallSampler:
                 for nm, arr in (("peak_pressure_Pa", self.peak_p[a:b]), ("peak_gas_temperature_K", self.peak_T[a:b])):
                     fh.write(f"SCALARS {nm} float 1\nLOOKUP_TABLE default\n")
                     np.savetxt(fh, np.nan_to_num(arr, nan=0.0), fmt="%.5g")
+
+
+def part_stats(names, split, weight, p, T, step, t, T_inf=230.0):
+    """One history row: per part (and 'plates', all plates together) the 99.5th-percentile and
+    area-weighted mean pressure and gas temperature."""
+    n = len(p)
+    row = dict(step=int(step), t=float(t))
+    for k, name in enumerate(list(names) + ["plates"]):
+        sel = np.zeros(n, bool)
+        if name == "plates":
+            for j, nm in enumerate(names):
+                if "plate" in nm:
+                    sel[split[j]:split[j + 1]] = True
+        else:
+            sel[split[k]:split[k + 1]] = True
+        sel &= np.isfinite(p) & (weight > 0)
+        if not sel.any():
+            continue
+        w = weight[sel]
+        r = dict(p_max=float(np.percentile(p[sel], 99.5)), p_mean=float((p[sel] * w).sum() / w.sum()))
+        st = sel & np.isfinite(T)
+        if st.any():
+            # mean over the whole part: thin-gas points count at the ambient temperature
+            Tf = np.where(np.isfinite(T), T, T_inf)[sel]
+            r.update(T_max=float(np.percentile(T[st], 99.5)), T_mean=float((Tf * w).sum() / w.sum()))
+        row[name] = r
+    return row
+
+
+def from_snapshots(folder):
+    """(history, peak_p, peak_T) rebuilt from the per-vertex wall data in the snapshots: a run
+    stopped before its end (no hotstage.json yet), or one longer than its last checkpoint."""
+    m = load_mesh(folder)
+    snaps = sorted(glob.glob(os.path.join(folder, "snapshots", "snap_*.npz")))
+    hist, pp, pT = [], None, None
+    T_inf = float(m.get("T_inf", 230.0))
+    for fn in snaps:
+        try:
+            with np.load(fn) as d:
+                if "hs_p" not in d:
+                    continue
+                p_, T_ = d["hs_p"].astype(np.float64), d["hs_T"].astype(np.float64)
+                step, t = int(d["step"]), float(d["t"])
+        except Exception:                                    # noqa: BLE001  (a file cut off by the stop)
+            continue
+        hist.append(part_stats(m["names"], m["split"], m["weight"], p_, T_, step, t, T_inf))
+        with np.errstate(invalid="ignore"):
+            pp = p_ if pp is None else np.fmax(pp, p_)
+            pT = T_ if pT is None else np.fmax(pT, T_)
+    return hist, pp, pT
 
 
 def load_mesh(folder):
@@ -344,12 +390,30 @@ def report(folder, out=None):
     import matplotlib.pyplot as plt
     out = out or os.path.join(folder, "hotstage_report")
     os.makedirs(out, exist_ok=True)
-    with open(os.path.join(folder, "hotstage.json")) as fh:
-        H = json.load(fh)
-    hist = H["history"]
+    H = {}
+    if os.path.exists(os.path.join(folder, "hotstage.json")):
+        with open(os.path.join(folder, "hotstage.json")) as fh:
+            H = json.load(fh)
     m = load_mesh(folder)
-    pk = np.load(os.path.join(folder, "hotstage_peaks.npz"))
-    peak_p, peak_T = pk["peak_p"], pk["peak_T"]
+    hist = H.get("history", [])
+    if os.path.exists(os.path.join(folder, "hotstage_peaks.npz")):
+        pk = np.load(os.path.join(folder, "hotstage_peaks.npz"))
+        peak_p, peak_T = pk["peak_p"], pk["peak_T"]
+    else:
+        peak_p = peak_T = None
+    # snapshots reach further than the last checkpoint when a run was stopped: use them then
+    sh, sp, sT = from_snapshots(folder)
+    if sh and (not hist or sh[-1]["t"] > hist[-1]["t"] + 1e-9):
+        print(f"report: from the {len(sh)} snapshots (to t = {sh[-1]['t'] * 1e3:.2f} ms)")
+        hist = sh
+        peak_p = sp if peak_p is None else np.fmax(peak_p, sp)
+        peak_T = sT if peak_T is None else np.fmax(peak_T, sT)
+    if not hist:
+        raise SystemExit(f"no hot-stage wall data in {folder} (hotstage.json or snapshots with hs_p)")
+    if not H.get("meta") and os.path.exists(os.path.join(folder, "loads.json")):
+        with open(os.path.join(folder, "loads.json")) as fh:
+            H["meta"] = dict(ignition=json.load(fh).get("jets", {}).get("ignition", 0.0))
+    H.setdefault("meta", {}).setdefault("ignition", 0.02)
     t = np.array([r["t"] for r in hist]) * 1e3
 
     # ---- style (dataviz skill: one restrained system, categorical slots in fixed order)
