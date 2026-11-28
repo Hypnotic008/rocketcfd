@@ -469,7 +469,15 @@ ghost cells, ~200 B per interior cell for small patches. That covers the stage c
 primitives, the residual and the coupling stencils between grids. Add ~0.6 GB for the CUDA
 context and the snapshot buffers.
 
-So a 6 GB card, shared with the display under Windows, holds ~17-20 M cells of a patch run.
+`PatchGrid(share_stage=True)`, used by the hot-staging case, has the grids share their per-step
+scratch buffers (the RK stage copy, the residual, the shock sensor, the wave speeds), since they
+step one after another. That brings an inviscid explicit patch run to ~120 B per cell (60 B per
+cell with its ghost layers, 10 B per interior cell, 80 B per interface ghost cell), and the results
+are unchanged bit for bit (`tests/share_stage.py`). The coupling stencils for the turbulence
+variables are only built with a turbulence model.
+
+So a 6 GB card, shared with the display under Windows, holds ~30 M cells of an inviscid patch run
+(~17-20 M before the sharing).
 Above the card's memory, Windows pages GPU memory through system RAM without an error, and a
 run gets 10-30x slower. `cases/hot_staging.py` prints the corrected estimate and refuses to start
 a grid that does not fit (`--allow-oversubscribe` overrides). The inviscid booster setup with
@@ -697,7 +705,15 @@ At the end of the run:
 - `hotstage_<part>.vtk`: surfaces with the peak pressure and temperature, for ParaView.
 
 `python -m rocketcfd.hotstage report <run>` makes the history, per-plate and top-down dome-map
-figures plus `summary.json`.
+figures plus `summary.json`. `python -m rocketcfd.hotstage compare <run> <run> ... --labels ...`
+puts the full-thrust pressure and temperature of up to four runs side by side, for example
+straight vs canted engines, or the separation gaps.
+
+**Check: plume impingement** (`tests/jet_impingement.py`). A Mach 3 jet hits a wall two exit
+diameters away, using the hot-staging engine options (no exhaust cell at the nozzle rim, density
+scaled for the rated mass flow). The pressure at the wall centre is 0.957 of the jet's pitot
+pressure; measurements for this case are 0.9-1.0 (Lamont & Hunt 1980). This is what sets the
+pressure on the protection plates: the sea-level Raptors sit ~1.2 exit diameters above the dome.
 
 **Long runs.**
 

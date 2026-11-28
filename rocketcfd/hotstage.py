@@ -25,6 +25,7 @@ plates, the V3 truss and the ship's aft end, during the ship's engine start.
     ~30x ambient); peaks are 99.5th percentiles over each part.
 
   python -m rocketcfd.hotstage report results/hot_staging        figures + summary of a run
+  python -m rocketcfd.hotstage compare results/hot_staging results/hot_staging_cant10 --labels "straight" "canted 10 deg"
 """
 import os
 import glob
@@ -377,6 +378,124 @@ def part_slices(m):
 
 
 # ---------------------------------------------------------------- report
+def full_thrust_means(folder, t_from):
+    """Per-vertex time means of the wall pressure and gas temperature over the snapshots at
+    t >= t_from (after the ignition ramp). Returns (mean_p, mean_T, n_snapshots)."""
+    snaps = sorted(glob.glob(os.path.join(folder, "snapshots", "snap_*.npz")))
+    acc_p, acc_T, nT, n_s = None, None, None, 0
+    for fn in snaps:
+        try:
+            with np.load(fn) as d:
+                if "hs_p" not in d or float(d["t"]) < t_from:
+                    continue
+                p_, T_ = d["hs_p"].astype(np.float64), d["hs_T"].astype(np.float64)
+        except Exception:                                    # noqa: BLE001  (a file cut off by a stop)
+            continue
+        if acc_p is None:
+            acc_p, acc_T, nT = np.zeros_like(p_), np.zeros_like(T_), np.zeros_like(T_)
+        acc_p += np.nan_to_num(p_)
+        okT = np.isfinite(T_)
+        acc_T[okT] += T_[okT]
+        nT += okT
+        n_s += 1
+    if not n_s:
+        return None, None, 0
+    return acc_p / n_s, np.where(nT > 0, acc_T / np.maximum(nT, 1), np.nan), n_s
+
+
+def _run_meta(folder):
+    meta = {}
+    for fn in ("hotstage.json", "loads.json"):
+        path = os.path.join(folder, fn)
+        if os.path.exists(path):
+            with open(path) as fh:
+                d = json.load(fh)
+            meta.update(d.get("meta", {}))
+            if "jets" in d:
+                meta.setdefault("ignition", d["jets"].get("ignition"))
+            if "geometry" in d:
+                for k, v in d["geometry"].items():
+                    meta.setdefault(k, v)
+    meta.setdefault("ignition", 0.02)
+    return meta
+
+
+def compare(folders, labels=None, out=None, t_from=None):
+    """Side by side: full-thrust pressure and gas temperature on the bare dome, each plate, the
+    truss and the ship's aft end for several runs (e.g. engine cant 0 vs 10 deg, separation gaps)."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    labels = labels or [os.path.basename(os.path.normpath(f)) for f in folders]
+    out = out or "hotstage_compare"
+    os.makedirs(out, exist_ok=True)
+    rows = {}
+    order = None
+    for f, lab in zip(folders, labels):
+        m = load_mesh(f)
+        meta = _run_meta(f)
+        t0 = float(meta["ignition"]) if t_from is None else t_from
+        mp, mT, n_s = full_thrust_means(f, t0)
+        if mp is None:
+            print(f"compare: {f}: no snapshots after t = {t0 * 1e3:.1f} ms, skipped")
+            continue
+        names = list(m["names"])
+        ordr = [n for n in names if n == "apex disc" or "plate" in n] + ["dome", "truss", "ship aft"]
+        order = (order or []) + [n for n in ordr if n not in (order or [])]
+        vals = {}
+        for i, n in enumerate(names):
+            sl = slice(int(m["split"][i]), int(m["split"][i + 1]))
+            ok = (m["weight"][sl] > 0) & np.isfinite(mp[sl])
+            if ok.any():
+                vals[n] = (_p995(mp[sl][ok]), _p995(mT[sl][ok]))
+        rows[lab] = (vals, n_s, meta)
+        print(f"{lab}: {n_s} snapshots at full thrust (sea-level cant {meta.get('sl_cant', 0)} deg, "
+              f"gap {meta.get('gap', 0)} m)")
+    if not rows:
+        raise SystemExit("compare: nothing to compare")
+    INK, MUTED, GRID = "#191919", "#666666", "#e8e8e8"
+    CAT = ["#257de0", "#f47230", "#00b894", "#f2a600"]
+    plt.rcParams.update({"font.size": 10, "axes.edgecolor": GRID, "axes.labelcolor": MUTED, "xtick.color": MUTED,
+                         "ytick.color": MUTED, "axes.spines.top": False, "axes.spines.right": False,
+                         "axes.grid": True, "grid.color": GRID, "legend.frameon": False, "axes.titleweight": "bold",
+                         "axes.titlecolor": INK, "axes.titlesize": 11, "axes.titlelocation": "left"})
+    runs = list(rows)[:4]
+    nice = {"dome": "bare dome", "truss": "truss", "ship aft": "ship aft end"}
+    fig, axs = plt.subplots(1, 2, figsize=(12, 0.55 * len(order) * max(1, len(runs) / 2) + 2.0))
+    yy = np.arange(len(order))[::-1].astype(float)
+    hb = 0.8 / len(runs)
+    for ax, k, sc, unit, title in ((axs[0], 0, 1e-3, "kPa", "Pressure"), (axs[1], 1, 1.0, "K", "Gas temperature")):
+        vmax = 0.0
+        for ri, lab in enumerate(runs):
+            v = np.array([rows[lab][0].get(n, (np.nan, np.nan))[k] for n in order]) * sc
+            off = (len(runs) - 1) / 2 * hb - ri * hb
+            ax.barh(yy + off, v, height=hb * 0.9, color=CAT[ri], label=lab)
+            for y_, v_ in zip(yy + off, v):
+                if np.isfinite(v_):
+                    ax.text(v_, y_, f" {v_:,.0f}", va="center", fontsize=7.5, color=INK)
+            vmax = max(vmax, np.nanmax(v))
+        ax.set_yticks(yy, [nice.get(n, n) for n in order])
+        ax.grid(axis="y", visible=False)
+        ax.set_xlim(0, vmax * 1.2)
+        ax.set_title(f"{title} [{unit}], full thrust, 99.5th percentile")
+    h_, l_ = axs[0].get_legend_handles_labels()
+    fig.tight_layout(rect=(0, 0, 1, 0.94))
+    fig.legend(h_, l_, loc="upper left", ncol=len(runs), fontsize=9, bbox_to_anchor=(0.01, 1.0))
+    fig.savefig(os.path.join(out, "hotstage_compare.png"), dpi=160)
+    plt.close(fig)
+    table = {lab: {n: dict(p_kPa=round(v[0] / 1e3, 1), T_K=round(v[1]) if np.isfinite(v[1]) else None)
+                   for n, v in rows[lab][0].items()} for lab in rows}
+    with open(os.path.join(out, "compare.json"), "w") as fh:
+        json.dump(table, fh, indent=1)
+    print(f"{'':16s}" + "".join(f"{lab[:22]:>24s}" for lab in runs))
+    for n in order:
+        print(f"{nice.get(n, n):16s}" + "".join(
+            f"{rows[lab][0][n][0] / 1e3:11.0f} kPa {rows[lab][0][n][1]:6.0f} K" if n in rows[lab][0] else f"{'-':>24s}"
+            for lab in runs))
+    print(f"wrote {out}: hotstage_compare.png, compare.json")
+    return table
+
+
 def _p995(a):
     a = np.asarray(a, float)
     a = a[np.isfinite(a)]
@@ -452,22 +571,7 @@ def report(folder, out=None):
     # full thrust: per-vertex time mean over the snapshots after the ignition ramp (the start-up
     # shock sets the whole-run peaks; the steady impingement is what the plates live with)
     t_ign = float(H.get("meta", {}).get("ignition", 0.0))
-    snaps = sorted(glob.glob(os.path.join(folder, "snapshots", "snap_*.npz")))
-    acc_p, acc_T, nT, n_s = None, None, None, 0
-    for fn in snaps:
-        with np.load(fn) as d:
-            if "hs_p" not in d or float(d["t"]) < t_ign:
-                continue
-            p_, T_ = d["hs_p"].astype(np.float64), d["hs_T"].astype(np.float64)
-        if acc_p is None:
-            acc_p, acc_T, nT = np.zeros_like(p_), np.zeros_like(T_), np.zeros_like(T_)
-        acc_p += np.nan_to_num(p_)
-        okT = np.isfinite(T_)
-        acc_T[okT] += T_[okT]
-        nT += okT
-        n_s += 1
-    mean_p = acc_p / n_s if n_s else None
-    mean_T = np.where(nT > 0, acc_T / np.maximum(nT, 1), np.nan) if n_s else None
+    mean_p, mean_T, n_s = full_thrust_means(folder, t_ign)
 
     # per plate: peak over the run, and the full-thrust mean
     names = m["names"]
@@ -571,11 +675,17 @@ def report(folder, out=None):
 def main(argv=None):
     import argparse
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument("cmd", choices=["report"])
-    ap.add_argument("folder")
+    ap.add_argument("cmd", choices=["report", "compare"])
+    ap.add_argument("folders", nargs="+", help="report: one run folder; compare: up to four")
+    ap.add_argument("--labels", nargs="+", default=None, help="compare: names for the runs")
+    ap.add_argument("--from-ms", type=float, default=None,
+                    help="compare: average from this time [ms] (default: the end of the ignition ramp)")
     ap.add_argument("--out", default=None)
     a = ap.parse_args(argv)
-    report(a.folder, a.out)
+    if a.cmd == "report":
+        report(a.folders[0], a.out)
+    else:
+        compare(a.folders, a.labels, a.out, None if a.from_ms is None else a.from_ms / 1e3)
 
 
 if __name__ == "__main__":

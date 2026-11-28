@@ -72,6 +72,17 @@ def check_hotstage():
     return ok, "Raptor 3 thrust / Isp, exhaust temperature at exit and stagnation, plates and truss clearances"
 
 
+def check_share_stage():
+    import share_stage as ss
+    return ss.main(), "PatchGrid share_stage: grids sharing their per-step scratch give the same flow, ~25 % less memory"
+
+
+def check_impingement():
+    import jet_impingement as ji
+    r = ji.run(verbose=False)
+    return 0.85 <= r <= 1.05, f"Mach 3 jet on a wall at 2 D: centre pressure / jet pitot pressure {r:.3f} (measured 0.9-1.0)"
+
+
 def check_adapt():
     import adapt_budget as ab
     ok = ab.main()
@@ -115,7 +126,7 @@ def check_split_residual():
     return worst < 1e-4, f"split face/divergence residual vs fused kernel: worst relative difference {worst:.1e} (<1e-4)"
 
 
-CHECKS = dict(backends=check_backends, split_residual=check_split_residual, vortex=check_vortex, weno=check_weno, adapt=check_adapt, hotstage=check_hotstage,
+CHECKS = dict(backends=check_backends, split_residual=check_split_residual, vortex=check_vortex, weno=check_weno, adapt=check_adapt, hotstage=check_hotstage, share_stage=check_share_stage, impingement=check_impingement,
               shocks=check_shocks, low_mach=check_low_mach,
               patch_blasius=check_patch_blasius, patch_sphere=check_patch_sphere, carbuncle=check_carbuncle,
               patch_turbulent=check_patch_turbulent)

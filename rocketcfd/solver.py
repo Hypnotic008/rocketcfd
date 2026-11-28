@@ -67,7 +67,7 @@ class Solver:
     def __init__(self, lo, hi, h, freestream, sdf=None, gamma=1.4, bcs="auto", cfl=0.7,
                  limiter="koren", shock_threshold=0.5, dtype=torch.float32, device=None,
                  verbose=True, faces=None, backend="auto", thin_sdf=None, thin_box=None,
-                 viscous=None, wall=None, turbulence=None, alloc=None, thin_normals=True, low_mach="auto",
+                 viscous=None, wall=None, turbulence=None, alloc=None, stage_scratch=None, thin_normals=True, low_mach="auto",
                  jets=None):
         """
         lo, hi     : domain corners (m)
@@ -120,6 +120,10 @@ class Solver:
                      used by rocketcfd.patches to place several grids in one buffer
         """
         self._alloc = alloc or (lambda name, shape: torch.empty(shape, dtype=dtype, device=self.device))
+        # stage_scratch(name, shape): the RK stage copy U1 and the residual R from a buffer shared
+        # by the grids of a PatchGrid (they step one after another; explicit runs only). U1 is then
+        # refreshed from U at the start of every step.
+        self._stage_scratch = stage_scratch
         self.thin_normals = thin_normals
         self.jets = list(jets) if jets else []
         self.jet_throttle = 1.0
@@ -260,12 +264,24 @@ class Solver:
         self._wdev = f"cuda:{dev.index or 0}" if dev.type == "cuda" else "cpu"
         shape = self.U.shape[1:]
         self.W_buf = self._alloc("W", tuple(self.U.shape))
-        self.U1 = self.U.clone()
-        self.R_buf = torch.zeros((5,) + self.n, dtype=self.dtype, device=dev)
-        self.S_buf = torch.zeros(shape, dtype=torch.int32, device=dev)
-        self.rate_buf = torch.zeros(self.n, dtype=self.dtype, device=dev)
+        if self._stage_scratch is not None:
+            self.U1 = self._stage_scratch("U1", tuple(self.U.shape))
+            self.U1.copy_(self.U)
+            self.R_buf = self._stage_scratch("R", (5,) + tuple(self.n))
+            self.R_buf.zero_()
+        else:
+            self.U1 = self.U.clone()
+            self.R_buf = torch.zeros((5,) + self.n, dtype=self.dtype, device=dev)
+        if self._stage_scratch is not None:
+            # per-step scratch too: the shock sensor, the wave-speed sum, the local time step
+            self.S_buf = self._stage_scratch("S", tuple(shape), torch.int32)
+            self.rate_buf = self._stage_scratch("rate", tuple(self.n))
+        else:
+            self.S_buf = torch.zeros(shape, dtype=torch.int32, device=dev)
+            self.rate_buf = torch.zeros(self.n, dtype=self.dtype, device=dev)
         self.dt_buf = torch.zeros(1, dtype=self.dtype, device=dev)
-        self.dtl_buf = torch.zeros(self.n, dtype=self.dtype, device=dev)
+        self.dtl_buf = (self._stage_scratch("dtl", tuple(self.n)) if self._stage_scratch is not None
+                        else torch.zeros(self.n, dtype=self.dtype, device=dev))
         nt = tuple((m + 7) // 8 for m in self.n)
         self.act_buf = torch.zeros(nt, dtype=self.dtype, device=dev)
         self.blk_buf = torch.as_tensor(self.blk, device=dev)
@@ -995,6 +1011,8 @@ class Solver:
         these 8x8x8 tiles (active-region updating, steady runs only). dt_fixed: use this global
         time step (tensor) instead of this grid's own (time-accurate runs on composite grids)."""
         wp, K, w = self._wp, self._K, self._w
+        if self._stage_scratch is not None:
+            self.U1.copy_(self.U)                 # shared stage buffer: this grid's values first
         self._wprim("U")
         if dt_fixed is not None:
             self.dt_buf[0].copy_(dt_fixed)
@@ -1029,6 +1047,8 @@ class Solver:
         k and omega advance by a point-implicit step at their own local stable step.
         dual = (b0, b1, b2, 1/dt): inner iteration of dual time stepping (see run_unsteady)."""
         wp, K, w = self._wp, self._K, self._w
+        if self._stage_scratch is not None:
+            raise RuntimeError("shared stage buffers (PatchGrid share_stage=True) are for explicit runs only")
         if "dU2" not in w:
             self.dU2_buf = torch.zeros_like(self.U)
             w["dU2"] = wp.from_torch(self.dU2_buf)

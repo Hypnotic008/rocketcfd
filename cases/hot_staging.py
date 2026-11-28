@@ -43,6 +43,7 @@ def main(argv=None):
     ap.add_argument("--wall-h", type=float, default=0.0,
                     help="and a finer shell on the dome, plates, truss and ship's engines / aft end [m]")
     ap.add_argument("--wall-shell", type=float, default=0.25, help="thickness of that shell [m]")
+    ap.add_argument("--wall-box", type=int, default=64, help="wall-shell patch tile size [cells] (larger: fewer patches)")
     ap.add_argument("--snap-patch-cells", type=float, default=6.0, help="cap on the 3-D snapshot patch cells [M]")
     ap.add_argument("--checkpoint-min", type=float, default=30.0,
                     help="write restart.npz, the wall data and loads.json every this many minutes (0: only at the end)")
@@ -151,14 +152,18 @@ def main(argv=None):
         walls = lambda X, Y, Z: np.minimum(np.minimum(ring_sdf(X, Y, Z), ship_aft(X, Y, Z)), dome(X, Y, Z))
         reg = ((PB.tank_top_x - 0.3, -S.radius - 0.6, -S.radius - 0.6),
                (S.x_ship_aft + S.skirt_height + 0.3, S.radius + 0.6, S.radius + 0.6))
-        patches += wall_patches(faces, a.wall_h, a.wall_shell, sdf=walls, region=reg, box=(48, 48, 48))
+        patches += wall_patches(faces, a.wall_h, a.wall_shell, sdf=walls, region=reg, box=(a.wall_box,) * 3)
     n = np.prod([len(f) - 1 for f in faces]) + sum(int(np.prod([len(f) - 1 for f in pf])) for pf in patches)
     npt = lambda L: sum(int(np.prod([len(f) - 1 for f in pf])) for pf in L)
-    # GPU memory, measured on this solver (Nov 28): ~150 B per cell counting each grid's two
-    # layers of ghost cells (state, stage copy, primitives, residual, the coupling stencils), plus
-    # ~0.6 GB for the CUDA context, the snapshot / wall-sampler buffers and the launch caches
-    n_ghost = np.prod([len(f) + 3 for f in faces]) + sum(int(np.prod([len(f) + 3 for f in pf])) for pf in patches)
-    mem_gb = (150.0 * n_ghost + 0.6e9) / 1e9
+    # GPU memory, measured on this solver (Nov 28, grids sharing their per-step scratch): ~60 B per
+    # cell counting the two ghost layers (state, primitives, flags), ~10 B per interior cell, ~80 B
+    # per interface ghost cell of a patch (its interpolation stencil), plus ~0.6 GB for the CUDA
+    # context, the snapshot / wall-sampler buffers and the launch caches
+    sz = lambda fc, g: int(np.prod([len(f) - 1 + 2 * g for f in fc]))
+    n_ghost = sz(faces, 2) + sum(sz(pf, 2) for pf in patches)
+    n_int = sz(faces, 0) + sum(sz(pf, 0) for pf in patches)
+    n_halo = sum(sz(pf, 2) - sz(pf, 0) for pf in patches)
+    mem_gb = (60.0 * n_ghost + 10.0 * n_int + 80.0 * n_halo + 0.6e9) / 1e9
     gpu_gb = a.gpu_mem
     if not gpu_gb:
         try:
@@ -180,7 +185,8 @@ def main(argv=None):
             f"--dry-run ... to size it), or pass --allow-oversubscribe.")
     if patches:
         from rocketcfd.patches import PatchGrid
-        runner = PatchGrid(faces, patches, fs, sdf=sdf, cfl=a.cfl, jets=jets)
+        # the grids share their per-step scratch (RK stage copy, residual, ...): ~25 % less GPU memory
+        runner = PatchGrid(faces, patches, fs, sdf=sdf, cfl=a.cfl, jets=jets, share_stage=True)
         s = runner.base
     else:
         s = runner = Solver(None, None, None, fs, faces=faces, sdf=sdf, cfl=a.cfl, jets=jets)
@@ -329,7 +335,7 @@ def main(argv=None):
         hist.append((s.step_count, s.t, thr, float(Fs[0]), float(Fb[0])))
         el = time.time() - t0
         rate = (s.t - t_start) / max(el, 1e-9)
-        eta = (a.time - s.t) / rate / 3600 if rate > 0 else float("nan")
+        eta = max(a.time - s.t, 0.0) / rate / 3600 if rate > 0 else float("nan")
         print(f"step {s.step_count:6d}  t = {s.t*1e3:7.2f} ms  ignition {thr:4.2f}  axial force: ship {Fs[0]/1e3:+9.1f} kN, "
               f"booster {Fb[0]/1e3:+9.1f} kN   ({el:.0f} s, ~{eta:.1f} h to go)", flush=True)
         if a.checkpoint_min and time.time() - t_ckpt > 60 * a.checkpoint_min:

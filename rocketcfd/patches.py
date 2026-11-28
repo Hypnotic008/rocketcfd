@@ -241,7 +241,12 @@ class PatchGrid:
                   bcs apply to the base, and to patch sides that lie on the domain boundary
     """
 
-    def __init__(self, base_faces, patch_faces, freestream, verbose=True, device=None, **kw):
+    def __init__(self, base_faces, patch_faces, freestream, verbose=True, device=None, share_stage=False, **kw):
+        """share_stage: the grids share one RK stage copy (U1), residual, shock-sensor, wave-speed
+        and local-time-step buffer, sized to the largest grid, instead of one each (~55 B per
+        cell less GPU memory, ~25-30 %). The grids
+        step one after another, so nothing else changes; explicit runs without a turbulence
+        model only (time-accurate inviscid runs: hot staging, plume movies)."""
         self.verbose = verbose
         faces_all = [[np.asarray(f, float) for f in base_faces]] + \
                     [[np.asarray(f, float) for f in p] for p in patch_faces]
@@ -267,6 +272,20 @@ class PatchGrid:
             return alloc
 
         t0 = time.time()
+        if share_stage and kw.get("turbulence"):
+            raise ValueError("share_stage is for runs without a turbulence model")
+        self.share_stage = bool(share_stage)
+        stage = {}
+        mx = int(sizes.max())
+        n_int = max(int(np.prod([len(f) - 1 for f in fc])) for fc in faces_all)
+
+        def stage_scratch(name, shape, dt=None):
+            if name not in stage:
+                size = {"U1": 5 * mx, "R": 5 * n_int, "S": mx}.get(name, n_int)
+                stage[name] = torch.zeros(size, dtype=dt or dtype, device=self.device)
+            return stage[name][:int(np.prod(shape))].view(shape)
+        if share_stage:
+            kw = dict(kw, stage_scratch=stage_scratch)
         base_bcs = kw.pop("bcs", "auto")
         self.base = Solver(None, None, None, freestream, faces=faces_all[0], alloc=make_alloc(0),
                            verbose=verbose, device=self.device, bcs=base_bcs, **kw)
@@ -427,11 +446,12 @@ class PatchGrid:
             as_i = lambda a: torch.as_tensor(np.concatenate(a).astype(np.int32), device=dev)
             self.gather[p] = dict(
                 n=dst.size,
-                d1=torch.as_tensor((co[p] + dst).astype(np.int32), device=dev),
                 d5=torch.as_tensor((5 * co[p] + dst).astype(np.int32), device=dev),
-                loc=torch.as_tensor(dst.astype(np.int64), device=dev),
-                s1=as_i(s1), s5=as_i(s5), sstr=as_i(sstr),
+                s5=as_i(s5), sstr=as_i(sstr),
                 w=torch.as_tensor(np.concatenate(ws).astype(np.float32), device=dev))
+            if s.turbulence:                         # 1-component buffers (K, O): only with a model
+                self.gather[p].update(d1=torch.as_tensor((co[p] + dst).astype(np.int32), device=dev),
+                                      loc=torch.as_tensor(dst.astype(np.int64), device=dev), s1=as_i(s1))
             s._iface = self._make_hook(p)
         # --- covered coarse cells and their fine-cell averages; ownership for the loads
         self.restrict = []
@@ -482,14 +502,16 @@ class PatchGrid:
             counts = np.diff(st)[keep]
             sel = np.concatenate([np.arange(st[i], st[i + 1]) for i in np.flatnonzero(keep)])
             start = np.concatenate([[0], np.cumsum(counts)]).astype(np.int32)
-            packed.append(dict(
+            ent = dict(
                 g=g, c=r["c"], n=int(keep.sum()), cells=r["dcell"][keep],
-                d1=torch.as_tensor((co[g] + r["dcell"][keep]).astype(np.int32), device=dev),
                 d5=torch.as_tensor((5 * co[g] + r["dcell"][keep]).astype(np.int32), device=dev),
                 start=torch.as_tensor(start, device=dev),
-                s1=torch.as_tensor((co[r["c"]] + sc[sel]).astype(np.int32), device=dev),
                 s5=torch.as_tensor((5 * co[r["c"]] + sc[sel]).astype(np.int32), device=dev),
-                w=torch.as_tensor(ww[sel].astype(np.float32), device=dev)))
+                w=torch.as_tensor(ww[sel].astype(np.float32), device=dev))
+            if grids[0].turbulence:
+                ent.update(d1=torch.as_tensor((co[g] + r["dcell"][keep]).astype(np.int32), device=dev),
+                           s1=torch.as_tensor((co[r["c"]] + sc[sel]).astype(np.int32), device=dev))
+            packed.append(ent)
         self.restrict = packed
         # covered cells are not updated by their own grid
         for r in self.restrict:

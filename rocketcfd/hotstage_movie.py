@@ -6,7 +6,8 @@ surface; the plume volume-rendered by gas temperature (exhaust-corrected, rocket
 Camera 'cutaway' (default): the near half of the truss, the ship's skirt and the plume removed, so
 the plumes are seen hitting the dome and the plates; 'outside': the whole stack, the plume
 venting between the truss tubes; 'orbit': once round the outside.
-Right: gas temperature and pressure on the pitch plane through the axis, from the finest grid.
+Right: gas temperature and pressure on a plane through the axis (default x-y: through a sea-level
+engine and an RVac), from the finest grid.
 
   python -m rocketcfd.cinematic results/hot_staging --mode hotstage
   python -m rocketcfd.cinematic results/hot_staging --mode hotstage --quantity pressure --camera outside
@@ -58,8 +59,9 @@ class _Field:
         return out
 
 
-def _plane(mesh, snap, th, xr, zr, h=0.03):
-    """Gas temperature and pressure on the x-z plane (y = 0) on a uniform image, finest grid wins."""
+def _plane(mesh, snap, th, xr, zr, h=0.03, plane="xy"):
+    """Gas temperature and pressure on a plane through the axis (x-y: z = 0, through a sea-level
+    engine and an RVac; x-z: y = 0) on a uniform image, finest grid wins."""
     from scipy.interpolate import RegularGridInterpolator as RGI
     xs = np.arange(xr[0], xr[1], h)
     zs = np.arange(zr[0], zr[1], h)
@@ -85,17 +87,19 @@ def _plane(mesh, snap, th, xr, zr, h=0.03):
             img[sel] = RGI((a_, b_), arr, bounds_error=False, fill_value=None)(P[sel])
         sol_img[sel] = RGI((a_, b_), solid.astype(float), method="nearest", bounds_error=False, fill_value=None)(P[sel]) > 0.5
 
-    if "p_xz" in snap:
-        put(mesh["x"], mesh["z"], snap["rho_xz"], snap["p_xz"], snap["V_xz"], mesh["solid_xz"], 0.0)
+    pn = plane
+    if f"p_{pn}" in snap:
+        put(mesh["x"], mesh["y" if pn == "xy" else "z"], snap[f"rho_{pn}"], snap[f"p_{pn}"], snap[f"V_{pn}"],
+            mesh[f"solid_{pn}"], 0.0)
     n = int(mesh.get("n_plane_patches", 0))
     order = []
     for k in range(n):
-        if f"pp{k}_xz_p" in snap:
-            a_ = mesh[f"pp{k}_xz_a"]
+        if f"pp{k}_{pn}_p" in snap:
+            a_ = mesh[f"pp{k}_{pn}_a"]
             order.append((-float(np.min(np.diff(a_))) if len(a_) > 1 else 0.0, k))
     for _, k in sorted(order):                                  # coarse first, finest last
-        a_, b_ = mesh[f"pp{k}_xz_a"], mesh[f"pp{k}_xz_b"]
-        put(a_, b_, snap[f"pp{k}_xz_rho"], snap[f"pp{k}_xz_p"], snap[f"pp{k}_xz_V"], mesh[f"pp{k}_xz_solid"],
+        a_, b_ = mesh[f"pp{k}_{pn}_a"], mesh[f"pp{k}_{pn}_b"]
+        put(a_, b_, snap[f"pp{k}_{pn}_rho"], snap[f"pp{k}_{pn}_p"], snap[f"pp{k}_{pn}_V"], mesh[f"pp{k}_{pn}_solid"],
             float(np.min(np.diff(a_))))
     sh = X.shape
     return xs, zs, T_img.reshape(sh), p_img.reshape(sh), sol_img.reshape(sh)
@@ -128,7 +132,7 @@ def _plate_rims(S, PB):
 
 
 def render_hotstage(folder, out, quantity="temperature", camera="cutaway", width=1920, height=1080, fps=30,
-                    tween=3, start=0, still_frame=None, title=None, progress=None, volume=True):
+                    tween=3, start=0, still_frame=None, title=None, progress=None, volume=True, plane="xy"):
     import matplotlib
     matplotlib.use("Agg")
     import matplotlib.pyplot as plt
@@ -287,8 +291,8 @@ def render_hotstage(folder, out, quantity="temperature", camera="cutaway", width
         pl.camera.view_angle = 30.0
         img3 = pl.screenshot(return_img=True)
 
-        # ---- right column: the pitch plane
-        xs, zs, Ti, Pi, Si = _plane(mesh, A, th, xs_r, zs_r)
+        # ---- right column: the plane through the axis
+        xs, zs, Ti, Pi, Si = _plane(mesh, A, th, xs_r, zs_r, plane=plane)
         dpi = 100
         fig = plt.figure(figsize=(WP / dpi, height / dpi), dpi=dpi, facecolor=C_BG)
         for row, (arr, cm, lab, norm) in enumerate(((Ti, "inferno", "Gas temperature [K]", matplotlib.colors.Normalize(300, 3800)),
@@ -304,8 +308,9 @@ def render_hotstage(folder, out, quantity="temperature", camera="cutaway", width
                 s_.set_color("#30343a")
             ax.tick_params(colors="#9c9c9c", labelsize=8)
             ax.set_xlabel("x [m]", color="#9c9c9c", fontsize=8)
-            ax.set_ylabel("z [m]", color="#9c9c9c", fontsize=8)
-            ax.set_title(lab + " — pitch plane", color="#efefef", fontsize=10, loc="left")
+            ax.set_ylabel(("y" if plane == "xy" else "z") + " [m]", color="#9c9c9c", fontsize=8)
+            ax.set_title(lab + (" — through a sea-level engine and an RVac" if plane == "xy" else " — x-z plane"),
+                         color="#efefef", fontsize=9.5, loc="left")
             cax = fig.add_axes([0.86, 0.55 - 0.47 * row + 0.03, 0.03, 0.38])
             cb = fig.colorbar(im, cax=cax)
             cb.ax.tick_params(colors="#9c9c9c", labelsize=7)

@@ -321,7 +321,9 @@ def main(argv=None):
                     default="still",
                     help="schlieren: 2-D side-on schlieren film of the snapshots (no model); flow: the 3-D model "
                          "with tracer streaks through the recorded flow; flow-orbit: the same on a steady result")
-    ap.add_argument("--plane", choices=["xz", "xy"], default="xz", help="schlieren: plane through the axis")
+    ap.add_argument("--plane", choices=["xz", "xy"], default=None,
+                    help="schlieren: plane through the axis (default xz); hotstage: the side panels' plane "
+                         "(default xy, through a sea-level engine and an RVac)")
     ap.add_argument("--xlim", type=float, nargs=2, default=None, metavar=("X0", "X1"),
                     help="schlieren: zoom to this axial window [m] (x from the engine end)")
     ap.add_argument("--ylim", type=float, nargs=2, default=None, metavar=("Y0", "Y1"),
@@ -366,13 +368,15 @@ def main(argv=None):
     a = ap.parse_args(argv)
     if a.camera is None:
         a.camera = "cutaway" if a.mode == "hotstage" else "three-quarter"
+    if a.plane is None:
+        a.plane = "xy" if a.mode == "hotstage" else "xz"
     if a.mode == "hotstage":
         from .hotstage_movie import render_hotstage
         ext = "png" if a.still_frame is not None else "mp4"
         out = a.out or os.path.join(a.folder, f"hotstage_{a.quantity}_{a.camera}" +
                                     (f"_f{a.still_frame}" if a.still_frame is not None else "") + f".{ext}")
         render_hotstage(a.folder, out, a.quantity, a.camera, a.width, a.height, a.fps, tween=max(a.tween, 1),
-                        start=a.start, still_frame=a.still_frame, title=a.title, volume=not a.no_volume,
+                        start=a.start, still_frame=a.still_frame, title=a.title, volume=not a.no_volume, plane=a.plane,
                         progress=lambda i, n: print(f"frame {i}/{n}", flush=True))
         print(f"wrote {out}")
         return
