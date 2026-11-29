@@ -280,7 +280,8 @@ def _hs_fields():
               "cells.", G4, lo=16, hi=128, step=16, advanced=True),
         Field("time", "Physical time [s]", "float", 0.08, "Flow time to simulate. Leave ~40 ms after all six "
               "engines reach full thrust.", G5, lo=0.001, hi=5, step=0.01, always=True),
-        Field("cfl", "CFL", "float", 0.6, "", G5, lo=0.1, hi=0.9, step=0.05, advanced=True),
+        Field("cfl", "CFL", "float", 0.6, "0.8 is checked for hot staging: ~27 % fewer steps, loads within 1 %.", G5,
+              lo=0.1, hi=0.9, step=0.05, advanced=True),
         Field("single-gas", "Exhaust as air (single gas)", "bool", False, "Runs before Nov 29: the exhaust treated as "
               "air (gamma 1.4). Default: two-species gas, the exhaust with Raptor's own gamma and gas constant.", G5,
               advanced=True),
