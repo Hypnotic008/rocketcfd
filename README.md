@@ -124,6 +124,10 @@ guessed aero coefficients in CatchSim (`quatsim/aero.py`).
   - The ship's flaps are tapered, with hinge fairings and aerocovers.
   - The forward flaps sit 12° toward the lee side of the aft pair (V2 / V3).
   - The booster films carry the V3 hot stage (truss and dome plates).
+  - Bell nozzles (Nov 30) on all 39 Raptors instead of cones, open at the exit in the films (the CFD
+    keeps them solid: the jets start at the exit plane). The ship's nose has a 0.5 m rounded tip, the
+    flaps rounded edges and corners, and the forward hinge fairings follow the nose. Runs started
+    before keep their surface on `--resume` (`StarshipParams.cad = 1`, `bell_shape="cone"`).
 * **New films** (see [Cinematic renders](#cinematic-renders) and [Hot staging](#hot-staging)):
   - `--plume lava`: NASA LAVA's look, the exhaust mass fraction with its 90 % surface.
   - `--camera stack`: the whole stack at full width.

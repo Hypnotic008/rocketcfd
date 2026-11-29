@@ -49,9 +49,11 @@ class SuperHeavyParams:
     plate_center_x: float = 2.5           # plate tapers down toward the middle
     # Raptor 3 bells: 1.3 m exits, ~2.9 m from exit to top
     bell_exit_radius: float = 0.65
-    bell_top_radius: float = 0.32
+    bell_top_radius: float = 0.26
     bell_length: float = 2.0
     powerhead_radius: float = 0.40
+    bell_shape: str = "bell"              # 'bell' (curved contour) | 'cone' (runs before Nov 30)
+    bell_hollow: float = 0.0              # pictures: open the bells to this fraction of their length
     # (count, pitch radius, exit x, azimuths in dimensions.md convention [deg])
     centre: tuple = (3, 1.1, -0.5, (0.0, 108.0, 252.0))
     inner: tuple = (10, 2.5, -0.2, None)  # 18 + 36 k
@@ -123,7 +125,11 @@ def super_heavy_sdf(X, Y, Z, P: SuperHeavyParams = SuperHeavyParams()):
         en = np.full(Xn.shape, 1.0e3)
         for y, z, xe in engine_positions(P):
             xt = xe + P.bell_length
-            en = np.minimum(en, g.frustum_x(Xn, Yn, Zn, P.bell_exit_radius, P.bell_top_radius, xe, xt, y, z))
+            if P.bell_shape == "bell":
+                en = np.minimum(en, g.bell_x(Xn, Yn, Zn, P.bell_exit_radius, P.bell_top_radius, xe, P.bell_length, y, z,
+                                             hollow=P.bell_hollow))
+            else:
+                en = np.minimum(en, g.frustum_x(Xn, Yn, Zn, P.bell_exit_radius, P.bell_top_radius, xe, xt, y, z))
             en = np.minimum(en, g.cylinder_x(Xn, Yn, Zn, P.powerhead_radius, xt - 0.05, P.skirt_bottom_x + 0.1, y, z))
         eng[near] = en
     # far from the engine end the bound must not undercut the true distance to them

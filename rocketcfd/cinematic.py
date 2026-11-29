@@ -502,11 +502,11 @@ def vehicle_meshes(meta=None, h=0.06):
     from .viewer import fin_meshes
     root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "results")
     os.makedirs(root, exist_ok=True)
-    path = os.path.join(root, f"_body_v3_h{h:g}.stl")
+    path = os.path.join(root, f"_body_v3b_h{h:g}.stl")
     if not os.path.exists(path):
         from .vehicles.super_heavy import super_heavy_sdf, v3_params
         from .output import write_stl_chunked
-        P = v3_params(fin_model="none")
+        P = v3_params(fin_model="none", bell_hollow=0.7)
         print(f"building the body model ({h} m, once) -> {path}", flush=True)
         write_stl_chunked(lambda X, Y, Z: super_heavy_sdf(X, Y, Z, P), (-0.8, -6.2, -6.2), (P.length + 0.2, 6.2, 6.2), h, path)
     body = pv.read(path).smooth(n_iter=15)

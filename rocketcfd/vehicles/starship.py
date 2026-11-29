@@ -81,6 +81,13 @@ class StarshipParams:
     sl_cant: float = 0.0
     vac_cant: float = 0.0
     sep_gap: float = 0.0
+    # surface detail: 2 = bell-contoured nozzles, a rounded nose tip (nose_tip_r), flaps with
+    # rounded edges and corners (flap_edge_r), forward hinge fairings following the nose;
+    # 1 = the surface of the runs started before Nov 30 (cone bells, sharp tip, square flaps)
+    cad: int = 2
+    nose_tip_r: float = 0.5
+    flap_edge_r: float = 0.12
+    bell_hollow: float = 0.0           # pictures: open the bells to this fraction of their length
 
     @property
     def length(self):
@@ -140,7 +147,17 @@ def starship_sdf(X, Y, Z, P: StarshipParams = StarshipParams()):
     rn = ogive_radius(xx, R, P.nose_length)
     nose = (rr - rn) * 0.9
     nose = np.maximum(nose, -xx)                      # cut below the nose base
-    nose = np.maximum(nose, xx - P.nose_length)      # and above the tip
+    if P.cad >= 2 and P.nose_tip_r > 0:
+        # blunted tangent ogive: a sphere of radius nose_tip_r tangent to the ogive's arc (the
+        # arc's centre is on the base plane at r = R - rho), the ogive cut where they touch
+        L_, rt_ = P.nose_length, P.nose_tip_r
+        rho_ = (R * R + L_ * L_) / (2.0 * R)
+        xs_c = np.sqrt((rho_ - rt_) ** 2 - (rho_ - R) ** 2)
+        x_t = xs_c * rho_ / (rho_ - rt_)
+        nose = np.maximum(nose, xx - x_t)
+        nose = np.minimum(nose, np.sqrt((xx - xs_c) ** 2 + rr * rr) - rt_)
+    else:
+        nose = np.maximum(nose, xx - P.nose_length)  # and above the tip
     parts.append(nose)
     # aft skirt: open shell around the engines
     t = 0.15
@@ -149,7 +166,10 @@ def starship_sdf(X, Y, Z, P: StarshipParams = StarshipParams()):
     # engines: bells hanging from the aft bulkhead
     for e in engine_frames(P):
         ax_ = -np.asarray(e["dir"])                    # exit -> gimbal point
-        if ax_[0] > 0.999999:
+        if P.cad >= 2:
+            parts.append(g.bell_axis(X, Y, Z, e["exit"], ax_, e["exit_r"], e["top_r"] * (0.85 if P.cad >= 2 else 1.0),
+                                     e["length"], hollow=P.bell_hollow))
+        elif ax_[0] > 0.999999:
             parts.append(g.frustum_x(X, Y, Z, e["exit_r"], e["top_r"], e["exit"][0], e["exit"][0] + e["length"],
                                      e["exit"][1], e["exit"][2]))
         else:
@@ -172,6 +192,7 @@ def _flaps(X, Y, Z, P: StarshipParams, xs):
                 az = az - P.fwd_flap_lee_shift if np.cos(np.radians(az) - np.pi / 2) > 0 else az + P.fwd_flap_lee_shift
             th_ = np.radians(az)
             r, t = g.radial_frame(Y, Z, th_)
+            r_h, t_h = r, t                                # the hull frame (the fairing does not swing)
             rbase = R if r_at is None else float(ogive_radius(0.5 * (x0 + x1) - P.barrel_length, R, P.nose_length))
             dfl = np.radians(P.flap_deflection[2 * fi_ + ai_])
             if dfl != 0.0:
@@ -206,11 +227,25 @@ def _flaps(X, Y, Z, P: StarshipParams, xs):
             d = np.full(np.shape(X), 1.0e3)
             if np.any(box):
                 pl_ = _convex_sdf_2d(X[box], r[box], V)
-                d[box] = np.maximum(pl_, np.abs(t[box]) - 0.5 * th)
+                if P.cad >= 2 and P.flap_edge_r > 0:
+                    # rounded edges and corners: the slab shrunk by the edge radius, then grown back
+                    er = min(P.flap_edge_r, 0.45 * th)
+                    q1, q2 = pl_ + er, np.abs(t[box]) - (0.5 * th - er)
+                    d[box] = (np.sqrt(np.maximum(q1, 0.0) ** 2 + np.maximum(q2, 0.0) ** 2)
+                              + np.minimum(np.maximum(q1, q2), 0.0) - er)
+                else:
+                    d[box] = np.maximum(pl_, np.abs(t[box]) - 0.5 * th)
             d = np.where(box, d, np.maximum(np.abs(t) - 2.0, 1.0))
             out.append(d)
             # hinge fairing: a round bar along the root
-            fair = np.maximum(np.sqrt((r - (rbase + 0.1)) ** 2 + t ** 2) - rf, np.abs(X - 0.5 * (a0 + a1)) - 0.5 * (a1 - a0))
+            if P.cad >= 2:
+                # along the hull itself: on the nose the root line follows the ogive, and the bar
+                # ends in rounded caps instead of square cuts
+                r_root = (R if r_at is None else ogive_radius(X - xs - P.barrel_length, R, P.nose_length)) + 0.1
+                ax_d = np.maximum(np.abs(X - 0.5 * (a0 + a1)) - 0.5 * (a1 - a0), 0.0)
+                fair = np.sqrt((r_h - r_root) ** 2 + t_h ** 2 + ax_d ** 2) - rf
+            else:
+                fair = np.maximum(np.sqrt((r - (rbase + 0.1)) ** 2 + t ** 2) - rf, np.abs(X - 0.5 * (a0 + a1)) - 0.5 * (a1 - a0))
             out.append(fair)
     # side aerocovers along the barrel between the flap pairs (where the hull is cylindrical)
     xa = xs + P.aft_flaps[1]

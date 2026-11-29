@@ -183,6 +183,48 @@ def capsule(X, Y, Z, p0, p1, r):
     return np.sqrt((X - p0[0] - t * d[0]) ** 2 + (Y - p0[1] - t * d[1]) ** 2 + (Z - p0[2] - t * d[2]) ** 2) - r
 
 
+def bell_profile(t, re, rt, p=2.2):
+    """Bell nozzle radius at t (0 = exit, 1 = the top of the bell, where it meets the throat
+    section): r = rt + (re - rt)(1 - t^p). Steep near the throat, nearly parallel at the exit
+    (p = 2: parallel at the exit, the throat end steepening with p)."""
+    return rt + (re - rt) * (1.0 - np.clip(t, 0.0, 1.0) ** p)
+
+
+def _hollow(d, rho, r, s_, length, k, hollow, wall=0.14):
+    """Open a bell's exit: remove the inside up to `hollow` of its length (for pictures; CFD
+    keeps the bells solid, the jets start at the exit plane)."""
+    if not hollow:
+        return d
+    h_ = hollow * length
+    cav = _combine((rho - (r - wall)) * k, np.abs(s_ - 0.5 * (h_ - 0.1)) - 0.5 * (h_ + 0.1))
+    return np.maximum(d, -cav)
+
+
+def bell_x(X, Y, Z, re, rt, x_exit, length, yc=0.0, zc=0.0, p=2.2, hollow=0.0):
+    """Bell nozzle along +x from its exit plane at x_exit (radius re) to x_exit + length
+    (radius rt), approximate SDF (Lipschitz-safe: scaled by the steepest wall slope). Solid, or
+    open at the exit to `hollow` of its length."""
+    rho = np.sqrt((Y - yc) ** 2 + (Z - zc) ** 2)
+    s_ = X - x_exit
+    r = bell_profile(s_ / length, re, rt, p)
+    k = 1.0 / np.sqrt(1.0 + (p * (re - rt) / length) ** 2)
+    xm, xh = x_exit + 0.5 * length, 0.5 * length
+    return _hollow(_combine((rho - r) * k, np.abs(X - xm) - xh), rho, r, s_, length, k, hollow)
+
+
+def bell_axis(X, Y, Z, exit_c, axis, re, rt, length, p=2.2, hollow=0.0):
+    """Bell nozzle from its exit centre along the unit vector `axis` (exit -> top), any
+    orientation (approximate SDF)."""
+    a = np.asarray(axis, float)
+    a = a / np.linalg.norm(a)
+    PX, PY, PZ = X - exit_c[0], Y - exit_c[1], Z - exit_c[2]
+    s_ = PX * a[0] + PY * a[1] + PZ * a[2]
+    rho = np.sqrt(np.maximum((PX - s_ * a[0]) ** 2 + (PY - s_ * a[1]) ** 2 + (PZ - s_ * a[2]) ** 2, 0.0))
+    r = bell_profile(s_ / length, re, rt, p)
+    k = 1.0 / np.sqrt(1.0 + (p * (re - rt) / length) ** 2)
+    return _hollow(_combine((rho - r) * k, np.abs(s_ - 0.5 * length) - 0.5 * length), rho, r, s_, length, k, hollow)
+
+
 def frustum_axis(X, Y, Z, base, axis, r0, r1, length):
     """Capped cone frustum from `base` (radius r0) along the unit vector `axis` for `length`
     (radius r1 at the far end), any orientation (approximate SDF)."""
