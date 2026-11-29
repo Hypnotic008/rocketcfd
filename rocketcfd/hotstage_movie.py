@@ -55,7 +55,8 @@ class _Field:
             out.append(((m["vx"], m["vy"], m["vz"]), dict(T=_fill_solid(T, sol), p=_fill_solid(p, sol),
                         V=self._speed(snap["vol_rho"], snap["vol_u"], snap["vol_v"], snap["vol_w"], sol),
                         G=self._glow(T, snap["vol_rho"], snap.get("vol_Y"), sol),
-                        Y=self._yfrac(snap["vol_rho"], snap.get("vol_Y"), sol))))
+                        Y=self._yfrac(snap["vol_rho"], snap.get("vol_Y"), sol),
+                        **self._vel(snap, "vol", sol))))
         for k in range(self.np_):
             if f"p{k}_rho" not in snap:
                 continue
@@ -65,7 +66,8 @@ class _Field:
             out.append(((m[f"p{k}_x"], m[f"p{k}_y"], m[f"p{k}_z"]), dict(T=_fill_solid(T, sol), p=_fill_solid(p, sol),
                         V=self._speed(snap[f"p{k}_rho"], snap[f"p{k}_u"], snap[f"p{k}_v"], snap[f"p{k}_w"], sol),
                         G=self._glow(T, snap[f"p{k}_rho"], snap.get(f"p{k}_Y"), sol),
-                        Y=self._yfrac(snap[f"p{k}_rho"], snap.get(f"p{k}_Y"), sol))))
+                        Y=self._yfrac(snap[f"p{k}_rho"], snap.get(f"p{k}_Y"), sol),
+                        **self._vel(snap, f"p{k}", sol))))
         return out
 
     def _glow(self, T, rho, Y, solid):
@@ -76,6 +78,10 @@ class _Field:
         if Y is not None:
             ok &= np.asarray(Y, np.float64) >= 0.15
         return np.where(ok, T, 200.0)
+
+    def _vel(self, snap, pre, solid):
+        sep = "_" if pre == "vol" else "_"
+        return {c: np.where(solid, 0.0, np.asarray(snap[f"{pre}{sep}{c}"], np.float64)) for c in "uvw"}
 
     def _yfrac(self, rho, Y, solid):
         """Exhaust mass fraction (0 without the tracer), 0 in solid cells and in gas too thin to
@@ -463,6 +469,49 @@ def render_hotstage(folder, out, quantity="temperature", camera="cutaway", width
                                         specular=0.3, render=False)
                     except Exception:                             # noqa: BLE001
                         pass
+                elif plume == "streams":
+                    # the exhaust's paths: streamlines from the six nozzle exits through this
+                    # instant's flow, as dashes running along them, coloured by speed (the
+                    # flame-trench streamlines of NASA LAVA's pad simulations)
+                    fg = _FinestGrid(levs)
+                    P_ = np.asarray(img.points)
+                    img.point_data["V"] = np.stack([np.nan_to_num(fg(c, P_)) for c in "uvw"], -1).astype(np.float32)
+                    if not hasattr(render_hotstage, "_seeds") or render_hotstage._seeds[0] is not S:
+                        from .vehicles.starship import engine_frames
+                        rng = np.random.default_rng(5)
+                        pts = []
+                        for e in engine_frames(S):
+                            ex, d = np.array(e["exit"]), np.array(e["dir"])
+                            a1 = np.cross(d, [0.0, 0.0, 1.0] if abs(d[2]) < 0.9 else [0.0, 1.0, 0.0])
+                            a1 /= np.linalg.norm(a1)
+                            a2 = np.cross(d, a1)
+                            r_ = 0.85 * e["exit_r"] * np.sqrt(rng.uniform(0, 1, 70))
+                            th_ = rng.uniform(0, 2 * np.pi, 70)
+                            pts.append(ex + 0.3 * d + r_[:, None] * (np.cos(th_)[:, None] * a1 + np.sin(th_)[:, None] * a2))
+                        render_hotstage._seeds = (S, np.concatenate(pts), rng.uniform(0, 1, 70 * len(pts)))
+                    _, seeds_, ph0 = render_hotstage._seeds
+                    sl = img.streamlines_from_source(pv.PolyData(seeds_), vectors="V", integration_direction="forward",
+                                                     max_steps=3000, initial_step_length=0.5, step_unit="cl",
+                                                     terminal_speed=50.0, max_length=40.0)
+                    if sl.n_points:
+                        sp = np.linalg.norm(np.asarray(sl.point_data["V"]), axis=1)
+                        s_ = np.asarray(sl.point_data["IntegrationTime"]) * 3300.0
+                        lid = np.zeros(sl.n_points, int)
+                        arr = np.asarray(sl.lines)
+                        pos_, c_ = 0, 0
+                        while pos_ < len(arr):
+                            nn = arr[pos_]
+                            lid[arr[pos_ + 1:pos_ + 1 + nn]] = c_
+                            pos_ += nn + 1
+                            c_ += 1
+                        u_ = np.mod(s_ / 1.6 - 6.0 * t * 1e3 + ph0[lid % len(ph0)], 1.0)
+                        dash = 0.25 + 0.75 * np.clip(1.0 - np.abs(u_ - 0.5) * 3.0, 0, 1)
+                        import matplotlib
+                        col = matplotlib.colormaps["turbo"](np.clip(sp / 3800.0, 0, 1))[:, :3]
+                        alpha = dash * (0.35 + 0.65 * np.clip(sp / 3000.0, 0, 1))
+                        sl.point_data["rgba"] = (np.concatenate([col, alpha[:, None]], 1) * 255).astype(np.uint8)
+                        pl.add_mesh(sl, scalars="rgba", rgba=True, line_width=1.8, render=False)
+                    levs = None                          # (no volume in this mode)
                 elif plume == "glow":
                     # the exhaust glowing by its temperature; only gas that is mostly exhaust
                     # (tracer), so the shock-heated air round the stack stays clear
@@ -479,12 +528,13 @@ def render_hotstage(folder, out, quantity="temperature", camera="cutaway", width
                     img.point_data["T"] = np.clip(np.nan_to_num(Tg, nan=th["T_inf"]), 200, 4000).astype(np.float32)
                     sc_, cm_, cl_ = "T", "inferno", [600.0, 3800.0]
                     op_ = [0.0, 0.0, 0.015, 0.05, 0.11, 0.2]
-                if diagnose and fi == 0:
+                if diagnose and fi == 0 and levs is not None:
                     a_ = np.asarray(img.point_data[sc_])
                     print(f"diagnose: plume volume ({plume}) {a_.size} voxels from {len(levs)} grids, "
                           f"{a_.min():.0f}..{a_.max():.0f}, {int((a_ > cl_[0]).sum())} voxels above {cl_[0]:.0f}")
-                pl.add_volume(img, scalars=sc_, cmap=cm_, clim=cl_, opacity=op_, shade=False, mapper="fixed_point",
-                              show_scalar_bar=False, render=False)
+                if levs is not None:
+                    pl.add_volume(img, scalars=sc_, cmap=cm_, clim=cl_, opacity=op_, shade=False, mapper="fixed_point",
+                                  show_scalar_bar=False, render=False)
         pl.camera_position = cam(fi / max(len(frames) - 1, 1))
         pl.camera.view_angle = 30.0
         pl.render()                     # (a screenshot alone can return the previous frame's image)
@@ -572,6 +622,7 @@ def render_hotstage(folder, out, quantity="temperature", camera="cutaway", width
         fig.text(0.012, 0.03, f"surfaces: {qlab.lower()} [{unit}]   plume: " + ("gas speed > 1.5 km/s, blue-white (volume)   " if plume == "speed"
                                                          else "exhaust glow by gas temperature, 900-3700 K   " if plume == "glow"
                                                          else "exhaust mass fraction, purple to yellow; surface: 90 % exhaust   " if plume == "lava"
+                                                         else "exhaust paths from the nozzle exits, coloured by speed (0-3.8 km/s)   " if plume == "streams"
                                                          else "gas temperature (volume)   ") +
                               f"white rims: dome protection plates" + ("   (cutaway: near half see-through)" if cut else ""),
                  color="#8c8c8c", fontsize=9.5)

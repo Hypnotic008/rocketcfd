@@ -389,7 +389,7 @@ def main(argv=None):
     ap.add_argument("--quantity", choices=["temperature", "pressure"], default="temperature",
                     help="hotstage: surface colouring")
     ap.add_argument("--no-volume", action="store_true", help="hotstage: no plume volume rendering (faster)")
-    ap.add_argument("--plume", choices=["speed", "temperature", "glow", "lava"], default="speed",
+    ap.add_argument("--plume", choices=["speed", "temperature", "glow", "lava", "streams"], default="speed",
                     help="hotstage: what the plume volume shows: gas speed (the jets from the nozzle exits, "
                          "default), gas temperature (hottest where the gas stopped: dome, aft cavity) or glow "
                          "(the exhaust glowing by temperature, with bloom: the film look) or lava (exhaust mass fraction "

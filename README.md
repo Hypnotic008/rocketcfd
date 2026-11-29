@@ -943,6 +943,10 @@ The film (`--mode hotstage`):
   `--plume lava` is NASA LAVA's look: the exhaust mass fraction from purple to yellow (smooth:
   it mixes instead of jumping like temperature), with the 90 % exhaust/air surface drawn
   translucent. The plane panels carry the 90 % interface as a contour line in every mode.
+- **Exhaust paths.** `--plume streams` draws streamlines from the six nozzle exits through the
+  flow at each instant, as dashes running along them and coloured by speed. They show where the
+  gas goes: down onto the dome, turning, and out between the truss tubes (LAVA's flame-trench
+  streamlines).
 - **Whole stack.** `--camera stack` shows both stages at full width with no side panels, drifting
   slowly round them. It works best with `--plume lava` or `--plume glow`.
 - **Side by side.** `--compare <other run> --labels "A" "B"` renders a second run with the same
