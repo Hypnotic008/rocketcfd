@@ -55,6 +55,26 @@ guessed aero coefficients in CatchSim (`quatsim/aero.py`).
     real flow is untouched.
   - **The log:** it names the cell that sets a collapsed step. The hours to go now come from the
     recent pace.
+* **Two-species gas for hot staging** (default; `--single-gas` gives the old model). Following
+  Li, Reimann & Eggers (Acta Astronaut. 128, 2016), the exhaust is its own gas: Raptor's exit
+  ratio of specific heats (~1.13) and gas constant (368 J/kg/K, 22.6 g/mol). The air keeps 1.4 and
+  287. Each cell's γ and gas constant follow its exhaust mass fraction (the tracer). How this is
+  built:
+  - The HLLC Riemann solver takes each side's own γ.
+  - The gas temperature is simply p / (ρ R_mix); the earlier enthalpy correction is no longer
+    needed.
+  - The plume expands as exhaust does. Into near vacuum its turning limit is ~209° against air's
+    130°.
+
+  `tests/two_species.py` checks three things:
+  - same-gas properties reproduce the single-gas solver (5e-7);
+  - a moving air/exhaust interface keeps its pressure to 0.30 % (the known weakness of
+    conservative two-gas schemes, Abgrall 1996);
+  - an exhaust-into-air shock tube puts the shock within one cell of the exact two-gas solution.
+
+  In a coarse hot-staging test the gas next to the inner protection plates now reads ~3400 K,
+  just under the 3600 K chamber temperature. The single-gas model gave 4400-6000 K there. A run
+  resumed from before this change keeps its single gas.
 * **Engine jets: the root cause of the runaway cells.**
   - **What went wrong:** the time step was set from the fluid cells only. The jet cells are solid
     cells holding the exhaust state, so for the first steps after a jet lit, the step came from

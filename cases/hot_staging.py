@@ -64,6 +64,13 @@ def main(argv=None):
     ap.add_argument("--booster-engines", default="centre", choices=["none", "centre", "inner"],
                     help="booster engines still firing during staging")
     ap.add_argument("--booster-throttle", type=float, default=1.0, help="their chamber pressure / rated")
+    ap.add_argument("--init-from", default=None,
+                    help="start from another run's restart.npz (interpolated onto this run's grids and geometry, "
+                         "time carried on): e.g. the previous gap of a separation sequence "
+                         "(cases/hot_staging_separation.py)")
+    ap.add_argument("--single-gas", action="store_true",
+                    help="treat the exhaust as air (gamma 1.4, air's gas constant), as runs before Nov 29 did. "
+                         "Default: two-species gas, each cell's gamma and gas constant from its exhaust fraction")
     ap.add_argument("--no-tracer", action="store_true",
                     help="no exhaust tracer: estimate the exhaust fraction from the total enthalpy instead")
     ap.add_argument("--rho-min", type=float, default=5e-3,
@@ -105,6 +112,13 @@ def main(argv=None):
     if not a.dry_run and not a.resume:
         with open(os.path.join(a.out, "run_args.json"), "w") as fh:     # (for the app's 'Resume run')
             json.dump([x for x in (argv if argv is not None else sys.argv[1:]) if x != "--resume"], fh)
+    # a run resumed from before the two-species gas keeps its single gas (its stored energies
+    # belong to that model)
+    if a.resume and os.path.exists(os.path.join(a.out, "loads.json")):
+        with open(os.path.join(a.out, "loads.json")) as fh:
+            if json.load(fh).get("gas", "single") == "single" and not a.single_gas:
+                print("resume: this run was started with a single gas: continuing with it")
+                a.single_gas = True
     if a.resume and not a.no_tracer and os.path.exists(os.path.join(a.out, "restart.npz")):
         with np.load(os.path.join(a.out, "restart.npz")) as d_:
             if "Q0" not in d_.files:
@@ -238,18 +252,27 @@ def main(argv=None):
             f"Windows on it, plan on ~80 %). Over that, Windows pages GPU memory through system RAM and the run is "
             f"10-30x slower. Use coarser --ring-h / --wall-h or a thinner --wall-shell (python cases/hot_staging.py "
             f"--dry-run ... to size it), or pass --allow-oversubscribe.")
+    # the exhaust as its own gas (Raptor's exit gamma and gas constant), mixed with the air by the
+    # tracer's exhaust fraction (Li, Reimann & Eggers, Acta Astronaut. 128, 2016)
+    e_sl = EN.exit_state(EN.RAPTOR3_SL, p)
+    TWO = None if (a.single_gas or a.no_tracer) else dict(gamma=float(e_sl["gamma"]), R=float(e_sl["R"]))
+    print("gas: " + (f"two species, exhaust gamma {TWO['gamma']:.3f}, R {TWO['R']:.0f} J/kg/K" if TWO else
+                     "single (the exhaust as air)"))
     if patches:
         from rocketcfd.patches import PatchGrid
         # the grids share their per-step scratch (RK stage copy, residual, ...): ~25 % less GPU memory
-        runner = PatchGrid(faces, patches, fs, sdf=sdf, cfl=a.cfl, jets=jets, share_stage=True, tracer=not a.no_tracer)
+        runner = PatchGrid(faces, patches, fs, sdf=sdf, cfl=a.cfl, jets=jets, share_stage=True, tracer=not a.no_tracer,
+                           two_species=TWO)
         s = runner.base
     else:
-        s = runner = Solver(None, None, None, fs, faces=faces, sdf=sdf, cfl=a.cfl, jets=jets, tracer=not a.no_tracer)
+        s = runner = Solver(None, None, None, fs, faces=faces, sdf=sdf, cfl=a.cfl, jets=jets, tracer=not a.no_tracer,
+                            two_species=TWO)
     grids = runner.grids if patches else [runner]
     # the largest total enthalpy anything brings in: each engine's exit state as the solver holds
     # it (g/(g-1) p/rho + V^2/2, p/rho = R_exh T_e) and the freestream
+    gx = TWO["gamma"] if TWO else 1.4            # the exhaust's gamma as the solver holds it
     h0_in = max([3.5 * 287.05 * T + 0.5 * V * V] +
-                [3.5 * float(j_["R"]) * float(j_["T"]) + 0.5 * (float(j_["mach"]) ** 2) * 1.4 * float(j_["R"]) * float(j_["T"])
+                [gx / (gx - 1) * float(j_["R"]) * float(j_["T"]) + 0.5 * (float(j_["mach"]) ** 2) * 1.4 * float(j_["R"]) * float(j_["T"])
                  for j_ in jets])
     H_max = a.h0_cap * h0_in if a.h0_cap else None
     for g_ in grids:
@@ -282,7 +305,8 @@ def main(argv=None):
 
     # gas pressure and temperature next to the dome, plates, truss and ship aft end
     from rocketcfd import hotstage as HS
-    thermo = HS.thermo_constants(T, V, EN.exit_state(EN.RAPTOR3_SL, p), gamma_solver=float(s.gamma), rho_min=a.rho_min)
+    thermo = HS.thermo_constants(T, V, EN.exit_state(EN.RAPTOR3_SL, p), gamma_solver=float(s.gamma), rho_min=a.rho_min,
+                                 two_species=bool(TWO))
     print(f"exhaust temperature model: cp_exh {thermo['cp_exh']:.0f} J/kg/K, gas temperature where rho > {a.rho_min:g} kg/m^3")
     wall = HS.WallSampler(grids, HS.part_meshes(S, PB, h=0.06), thermo, S,
                           folder=os.path.join(a.out, "snapshots") if a.snapshots else a.out)
@@ -296,6 +320,9 @@ def main(argv=None):
             raise SystemExit("--resume needs the same options as the run that wrote restart.npz (the grids differ). "
                              "A run started before the Nov 28 update used 48-cell wall tiles: add --wall-box 48.")
         print(f"resuming at t = {s.t * 1e3:.2f} ms, step {s.step_count}")
+    elif a.init_from:
+        kind = restart.load(runner, a.init_from)
+        print(f"started from {a.init_from} ({kind}) at t = {s.t * 1e3:.2f} ms")
     wall._merged = not a.resume                     # (only a resumed run merges with the files in --out)
     hooks = []
     if a.snapshots:
@@ -367,6 +394,7 @@ def main(argv=None):
 
     def write_loads():
         res = dict(condition=dict(alt=a.alt, mach=a.mach, aoa=a.aoa, V=V, q=q, p=p, rho=rho, T=T),
+                   gas="two-species" if TWO else "single",
                    geometry=dict(ring=a.ring, sl_cant=a.sl_cant, vac_cant=a.vac_cant, gap=a.gap, fins=a.fins,
                                  flap_sweep=S.flap_sweep),
                    grid=dict(h=a.h, ring=a.ring, ring_h=a.ring_h, wall_h=a.wall_h,

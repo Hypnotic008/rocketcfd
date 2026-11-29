@@ -247,6 +247,7 @@ def render_hotstage(folder, out, quantity="temperature", camera="cutaway", width
     hm = HS.load_mesh(os.path.join(folder, "snapshots")) if os.path.exists(
         os.path.join(folder, "snapshots", "hotstage_mesh.npz")) else HS.load_mesh(folder)
     th = {k: float(hm[k]) for k in ("h0_inf", "h0_jet", "cp_exh", "dh_exh", "rho_min", "T_inf")}
+    th.update({k: float(hm[k]) for k in ("two", "R_exh") if k in hm})
     import json
     meta = {}
     if os.path.exists(os.path.join(folder, "loads.json")):

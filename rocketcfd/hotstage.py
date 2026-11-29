@@ -18,7 +18,8 @@ plates, the V3 truss and the ship's aft end, during the ship's engine start.
     exit), split as f cp_exh T + (1 - f) h_air(T) with h_air the enthalpy of equilibrium air
     (dissociation above ~2500 K). Exact at the nozzle exit (T_e) and where the plume stops (T_c);
     approximate between. No wall heat transfer: gas temperature next to the wall, not the wall's
-    own temperature.
+    own temperature. With the two-species gas (cases/hot_staging.py default since Nov 29) the
+    solver carries the exhaust's own gamma and gas constant, and T = p / (rho R_mix) directly.
   * Near vacuum (65 km: 10 Pa, 1.6e-4 kg/m^3) p / rho is noise in the almost empty cells around
     the plume, and the thin air the starting plume shocks really is heated to ~8000 K but carries
     no heat. Temperatures count only where the gas density exceeds rho_min (default 5e-3 kg/m^3,
@@ -39,7 +40,7 @@ T_CHAMBER = 3600.0          # Raptor (methalox, ~O/F 3.6) chamber temperature [K
 
 
 # ---------------------------------------------------------------- temperature
-def thermo_constants(T_inf, V_inf, engine, gamma_solver=1.4, rho_min=5e-3):
+def thermo_constants(T_inf, V_inf, engine, gamma_solver=1.4, rho_min=5e-3, two_species=False):
     """Constants for exhaust_temperature. engine: rocketcfd.engines.exit_state(...) of the
     engine whose plume dominates (the ship's sea-level Raptors)."""
     h0_inf = CP_AIR * T_inf + 0.5 * V_inf ** 2
@@ -48,7 +49,8 @@ def thermo_constants(T_inf, V_inf, engine, gamma_solver=1.4, rho_min=5e-3):
     h_model = k * Re * Te                          # the model's static enthalpy p / rho * g/(g-1) at the exit
     cp_exh = ge / (ge - 1) * Re
     return dict(h0_inf=float(h0_inf), h0_jet=float(h_model + 0.5 * Ve * Ve), cp_exh=float(cp_exh),
-                dh_exh=float(cp_exh * Te - h_model), rho_min=float(rho_min), T_c=float(engine["T_c"]), T_inf=float(T_inf))
+                dh_exh=float(cp_exh * Te - h_model), rho_min=float(rho_min), T_c=float(engine["T_c"]), T_inf=float(T_inf),
+                two=float(bool(two_species)), R_exh=float(Re))
 
 
 def air_enthalpy(T):
@@ -60,7 +62,7 @@ def air_enthalpy(T):
             + 25.9e6 / 4500.0 * (T - 4500.0).clip(0.0, 4500.0))
 
 
-def exhaust_temperature(T_model, V2, h0_inf, h0_jet, cp_exh, dh_exh, f=None, **_):
+def exhaust_temperature(T_model, V2, h0_inf, h0_jet, cp_exh, dh_exh, f=None, two=0.0, R_exh=368.0, **_):
     """Gas temperature of the air / exhaust mixture (numpy or torch). T_model = p / (rho R_air).
 
     f: the exhaust mass fraction (from the solver's tracer when it ran with one; otherwise
@@ -68,6 +70,9 @@ def exhaust_temperature(T_model, V2, h0_inf, h0_jet, cp_exh, dh_exh, f=None, **_
     as f cp_exh T + (1 - f) h_air(T),
     h_air the equilibrium-air enthalpy: the thin air a starting plume shocks into the engine bay
     would read 7000+ K as an ideal gas; real air spends that energy dissociating."""
+    if two and f is not None:
+        # two-species run: the solver carries each cell's own gas, T = p / (rho R_mix) directly
+        return T_model * R_AIR / (f * R_exh + (1.0 - f) * R_AIR)
     h = CP_AIR * T_model
     if f is None:
         # no tracer: the exhaust fraction from the total enthalpy (wrong where the thin air was

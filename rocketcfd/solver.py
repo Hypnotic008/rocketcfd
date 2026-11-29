@@ -68,7 +68,7 @@ class Solver:
                  limiter="koren", shock_threshold=0.5, dtype=torch.float32, device=None,
                  verbose=True, faces=None, backend="auto", thin_sdf=None, thin_box=None,
                  viscous=None, wall=None, turbulence=None, alloc=None, stage_scratch=None, thin_normals=True, low_mach="auto",
-                 jets=None, tracer=False):
+                 jets=None, tracer=False, two_species=None):
         """
         lo, hi     : domain corners (m)
         h          : cell size, scalar or (hx, hy, hz)
@@ -130,6 +130,13 @@ class Solver:
         # fluxed with the solver's own face mass flux (kernels.TRACER_DIV_KERNELS); jets set Y = 1.
         # Warp backend, split residual, explicit steps.
         self.tracer = bool(tracer)
+        # two_species = dict(gamma=..., R=...) of the engine exhaust: a two-gas model (Li, Reimann &
+        # Eggers 2016 for hot staging): each cell's ratio of specific heats and gas constant follow
+        # its exhaust mass fraction (the tracer), instead of treating the exhaust as air. Needs the
+        # tracer and the warp backend's split (explicit) residual.
+        self.two_species = dict(two_species) if two_species else None
+        if self.two_species and not self.tracer:
+            raise ValueError("two_species needs tracer=True")
         self.thin_normals = thin_normals
         self.jets = list(jets) if jets else []
         self.jet_throttle = 1.0
@@ -383,6 +390,16 @@ class Solver:
         vp.mut = wp.from_torch(self.mut_buf)
         vp.dist = wp.from_torch(self.dist_buf)
         vp.fluid = wp.from_torch(self.fluid_buf)
+        ts = self.two_species
+        vp.mix = 1 if ts else 0
+        vp.gb = float(ts["gamma"]) if ts else float(self.gamma)
+        vp.Rb = float(ts["R"]) if ts else 287.05
+        vp.Ra = float((self.viscous or {}).get("R", 287.05))
+        if ts:
+            vp.ymix = wp.from_torch(self.Y_buf)
+        else:
+            self._ymix_dummy = torch.zeros((1, 1, 1), dtype=self.dtype, device=dev)
+            vp.ymix = wp.from_torch(self._ymix_dummy)
         self._vp = vp
 
     def _setup_jets(self, wp, K):
@@ -918,8 +935,29 @@ class Solver:
             R = -div if R is None else R - div
         return R
 
+    def _mix_args(self, Ukey):
+        """prim_kernel's two-species arguments: the tracer array matching the stage, the flag and
+        the gas properties (a dummy array without the two-species gas)."""
+        vp = self._vp
+        if not self.two_species:
+            return [vp.ymix, 0, float(self.gamma), 287.05, 287.05]
+        return [self._w["Q" if Ukey == "U" else "Q1"], 1, float(vp.gb), float(vp.Ra), float(vp.Rb)]
+
+    def gamma_field(self, U=None):
+        """Ratio of specific heats per cell (tensor) for the two-species gas, else the scalar."""
+        if not self.two_species:
+            return self.gamma
+        U = self.U if U is None else U
+        y = torch.clamp(self.Q_buf / torch.clamp(U[0], min=1e-30), 0.0, 1.0)
+        ga, gb = self.gamma, float(self.two_species["gamma"])
+        Ra, Rb = float(self._vp.Ra), float(self.two_species["R"])
+        R = y * Rb + (1 - y) * Ra
+        cv = y * Rb / (gb - 1) + (1 - y) * Ra / (ga - 1)
+        return 1.0 + R / cv
+
     def _prim(self, U):
-        W = cons_to_prim(U, self.gamma, self.rho_min, self.p_min)
+        W = cons_to_prim(U, self.gamma_field(U) if (self.two_species and U is self.U) else self.gamma,
+                         self.rho_min, self.p_min)
         return self._fill_ib(self._fill_bc(W))
 
     def _interior(self, A):
@@ -950,7 +988,7 @@ class Solver:
         wp, K, w = self._wp, self._K, self._w
         shape = tuple(self.U.shape[1:])
         self._L(K.prim_kernel, shape, [w[Ukey], self.gamma, self.rho_min, self.p_min, w["W"],
-                                       float(self.pr_max), float(self.v_max), float(self.h0_max)])
+                                       float(self.pr_max), float(self.v_max), float(self.h0_max)] + self._mix_args(Ukey))
         if self._iface is not None:
             self._iface(self, tkey)
         self._fill_bc(self.W_buf)

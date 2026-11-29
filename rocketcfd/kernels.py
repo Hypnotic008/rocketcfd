@@ -46,8 +46,15 @@ def ustar(q: vec5, u: vec5, S: float, m: float, Ss: float, d: int):
 
 @wp.func
 def riemann(qL: vec5, qR: vec5, d: int, g: float, hlle: int):
-    uL = p2c(qL, g)
-    uR = p2c(qR, g)
+    return riemann2(qL, qR, d, g, g, hlle)
+
+
+@wp.func
+def riemann2(qL: vec5, qR: vec5, d: int, gL: float, gR: float, hlle: int):
+    """HLLC / HLLE with its own ratio of specific heats on each side (two-species gas: the
+    mixture gamma of each cell); riemann() is the single-gas case."""
+    uL = p2c(qL, gL)
+    uR = p2c(qR, gR)
     fL = pflux(qL, uL, d)
     fR = pflux(qR, uR, d)
     rL = qL[0]
@@ -56,14 +63,14 @@ def riemann(qL: vec5, qR: vec5, d: int, g: float, hlle: int):
     unR = qR[1 + d]
     pL = qL[4]
     pR = qR[4]
-    cL = wp.sqrt(g * pL / rL)
-    cR = wp.sqrt(g * pR / rR)
+    cL = wp.sqrt(gL * pL / rL)
+    cR = wp.sqrt(gR * pR / rR)
     sL = wp.sqrt(rL)
     sR = wp.sqrt(rR)
     wt = 1.0 / (sL + sR)
-    g1 = g / (g - 1.0)
-    HL = g1 * pL / rL + 0.5 * (qL[1] * qL[1] + qL[2] * qL[2] + qL[3] * qL[3])
-    HR = g1 * pR / rR + 0.5 * (qR[1] * qR[1] + qR[2] * qR[2] + qR[3] * qR[3])
+    HL = gL / (gL - 1.0) * pL / rL + 0.5 * (qL[1] * qL[1] + qL[2] * qL[2] + qL[3] * qL[3])
+    HR = gR / (gR - 1.0) * pR / rR + 0.5 * (qR[1] * qR[1] + qR[2] * qR[2] + qR[3] * qR[3])
+    g = (sL * gL + sR * gR) * wt                         # Roe-averaged gamma
     ux = (sL * qL[1] + sR * qR[1]) * wt
     uy = (sL * qL[2] + sR * qR[2]) * wt
     uz = (sL * qL[3] + sR * qR[3]) * wt
@@ -109,8 +116,15 @@ def lim(a: float, b: float, kind: int):
 @wp.func
 def face_flux(qm: vec5, qa: vec5, qb: vec5, qp: vec5, d: int, g: float, order: float,
               kind: int, hlle: int, zl: float, zr: float):
+    return face_flux2(qm, qa, qb, qp, d, g, g, order, kind, hlle, zl, zr)
+
+
+@wp.func
+def face_flux2(qm: vec5, qa: vec5, qb: vec5, qp: vec5, d: int, gL: float, gR: float, order: float,
+               kind: int, hlle: int, zl: float, zr: float):
     """Flux at the face between qa and qb. zl / zr = 0 switch off the slope of qa / qb
-    (used when the outer stencil cell lies across a thin wall)."""
+    (used when the outer stencil cell lies across a thin wall). gL / gR: the ratio of specific
+    heats of the left / right cell (equal for a single gas)."""
     qL = qa
     qR = qb
     if order > 0.0:
@@ -126,8 +140,8 @@ def face_flux(qm: vec5, qa: vec5, qb: vec5, qp: vec5, d: int, g: float, order: f
             # reconstructed velocity jump by the local Mach number, so the upwind dissipation
             # falls with Mach number instead of swamping slow flow (stagnation regions, wakes).
             # Off where the shock switch is on.
-            cL = wp.sqrt(g * qL[4] / qL[0])
-            cR = wp.sqrt(g * qR[4] / qR[0])
+            cL = wp.sqrt(gL * qL[4] / qL[0])
+            cR = wp.sqrt(gR * qR[4] / qR[0])
             mL = wp.sqrt(qL[1] * qL[1] + qL[2] * qL[2] + qL[3] * qL[3]) / cL
             mR = wp.sqrt(qR[1] * qR[1] + qR[2] * qR[2] + qR[3] * qR[3]) / cR
             z = wp.min(1.0, wp.max(mL, mR))
@@ -136,7 +150,7 @@ def face_flux(qm: vec5, qa: vec5, qb: vec5, qp: vec5, d: int, g: float, order: f
                 jmp = 0.5 * z * (qL[c] - qR[c])
                 qL[c] = avg + jmp
                 qR[c] = avg - jmp
-    return riemann(qL, qR, d, g, hlle)
+    return riemann2(qL, qR, d, gL, gR, hlle)
 
 
 @wp.func
@@ -246,6 +260,30 @@ class Visc:
     mut: wp.array3d(dtype=wp.float32)    # eddy viscosity (padded)
     dist: wp.array3d(dtype=wp.float32)   # wall distance (padded; large far from walls)
     fluid: wp.array3d(dtype=wp.float32)  # 1 in fluid cells (padded)
+    # two-species gas (air + engine exhaust, with the exhaust tracer): mix = 1 turns it on; the
+    # cell's gamma then follows its exhaust mass fraction ymix (padded), see gam_at
+    mix: int
+    gb: float                      # exhaust ratio of specific heats
+    Rb: float                      # exhaust gas constant [J/kg/K]
+    Ra: float                      # air gas constant
+    ymix: wp.array3d(dtype=wp.float32)
+
+
+@wp.func
+def gam_mix(ga: float, gb: float, Ra: float, Rb: float, y: float):
+    """Ratio of specific heats of an air / exhaust mixture with exhaust mass fraction y: mass-
+    weighted gas constant and heat capacity (two calorically perfect gases)."""
+    yy = wp.clamp(y, 0.0, 1.0)
+    R = yy * Rb + (1.0 - yy) * Ra
+    cv = yy * Rb / (gb - 1.0) + (1.0 - yy) * Ra / (ga - 1.0)
+    return 1.0 + R / cv
+
+
+@wp.func
+def gam_at(vp: Visc, g: float, I: int, J: int, K: int):
+    if vp.mix == 0:
+        return g
+    return gam_mix(g, vp.gb, vp.Ra, vp.Rb, vp.ymix[I, J, K])
 
 
 # SST constants (Menter 2003) and log law
@@ -371,13 +409,20 @@ def wall_visc(W: wp.array4d(dtype=wp.float32), vp: Visc, i: int, j: int, k: int,
 
 
 @wp.kernel
-def prim_kernel(U: wp.array4d(dtype=wp.float32), g: float, rmin: float, pmin: float,
-                W: wp.array4d(dtype=wp.float32), prmax: float, vmax: float, hmax: float):
+def prim_kernel(U: wp.array4d(dtype=wp.float32), g0: float, rmin: float, pmin: float,
+                W: wp.array4d(dtype=wp.float32), prmax: float, vmax: float, hmax: float,
+                Q: wp.array3d(dtype=wp.float32), mix: int, gb: float, Ra: float, Rb: float):
     """Primitive variables with the density / pressure floors and, when prmax / vmax / hmax > 0,
     caps on p / rho (temperature), the speed and the total enthalpy. A capped cell is written back to U (that energy is
     taken out): near-vacuum cells at the density floor can otherwise reach 1e8 K and 100 km/s and
     set a time step 100x too small for the whole run."""
     i, j, k = wp.tid()
+    g = g0
+    if mix != 0:
+        y = float(0.0)
+        if U[0, i, j, k] > 1.0e-30:
+            y = Q[i, j, k] / U[0, i, j, k]
+        g = gam_mix(g0, gb, Ra, Rb, y)
     r = wp.max(U[0, i, j, k], rmin)
     u = U[1, i, j, k] / r
     v = U[2, i, j, k] / r
@@ -687,7 +732,7 @@ def rate_kernel(W: wp.array4d(dtype=wp.float32), ix: wp.array(dtype=wp.float32),
     I = i + 2
     J = j + 2
     K = k + 2
-    c = wp.sqrt(g * W[4, I, J, K] / W[0, I, J, K])
+    c = wp.sqrt(gam_at(vp, g, I, J, K) * W[4, I, J, K] / W[0, I, J, K])
     r = float(0.0)
     s2 = float(0.0)
     if active[0] != 0:
@@ -1486,6 +1531,8 @@ def _make_face_kernel(D: int, VISC: int, WENO: int = 0):
             bLL = (blk[I - wp.static(DI), J - wp.static(DJ), K - wp.static(DK)] >> wp.static(D)) & 1
             bRR = (blk[I + wp.static(DI), J + wp.static(DJ), K + wp.static(DK)] >> wp.static(D)) & 1
             hl = wp.max(S[I, J, K], S[I + wp.static(DI), J + wp.static(DJ), K + wp.static(DK)])
+            gL = gam_at(vp, g, I, J, K)
+            gR = gam_at(vp, g, I + wp.static(DI), J + wp.static(DJ), K + wp.static(DK))
             # WENO5-Z (kind bit 3) where its six-cell stencil fits inside the padded array and
             # crosses no thin wall; MUSCL elsewhere (domain / patch edges, next to fin plates)
             use_w = int(0)
@@ -1507,11 +1554,11 @@ def _make_face_kernel(D: int, VISC: int, WENO: int = 0):
                 if use_w != 0:
                     q2 = load(W, I - wp.static(2 * DI), J - wp.static(2 * DJ), K - wp.static(2 * DK))
                     q3 = load(W, I + wp.static(3 * DI), J + wp.static(3 * DJ), K + wp.static(3 * DK))
-                    f = weno_face_flux(q2, qm, qa, qb, qp, q3, wp.static(D), g, kind, hl)
+                    f = weno_face_flux(q2, qm, qa, qb, qp, q3, wp.static(D), 0.5 * (gL + gR), kind, hl)
                 else:
-                    f = face_flux(qm, qa, qb, qp, wp.static(D), g, order, kind, hl, float(1 - bLL), float(1 - bRR))
+                    f = face_flux2(qm, qa, qb, qp, wp.static(D), gL, gR, order, kind, hl, float(1 - bLL), float(1 - bRR))
             else:
-                f = face_flux(qm, qa, qb, qp, wp.static(D), g, order, kind, hl, float(1 - bLL), float(1 - bRR))
+                f = face_flux2(qm, qa, qb, qp, wp.static(D), gL, gR, order, kind, hl, float(1 - bLL), float(1 - bRR))
             if wp.static(VISC != 0):
                 wall = int(0)
                 if vp.turb == 1:
@@ -1584,8 +1631,8 @@ def _make_div_kernel(D: int, VISC: int):
             ii = j
         if wp.static(D == 2):
             ii = k
-        acc = div_dir(W, F, blk, vp, g, q0, inv[ii], I, J, K, wp.static(DI), wp.static(DJ), wp.static(DK),
-                      wp.static(D), wp.static(VISC))
+        acc = div_dir(W, F, blk, vp, gam_at(vp, g, I, J, K), q0, inv[ii], I, J, K, wp.static(DI), wp.static(DJ),
+                      wp.static(DK), wp.static(D), wp.static(VISC))
         if first != 0:
             for c in range(5):
                 R[c, i, j, k] = acc[c]

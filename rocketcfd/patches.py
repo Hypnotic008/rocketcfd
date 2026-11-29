@@ -640,7 +640,8 @@ class PatchGrid:
         for g in self.grids:
             K = g._K
             g._L(K.prim_kernel, tuple(g.U.shape[1:]), [g._w["U"], g.gamma, g.rho_min, g.p_min, g._w["W"],
-                                                       float(g.pr_max), float(g.v_max), float(g.h0_max)])
+                                                       float(g.pr_max), float(g.v_max), float(g.h0_max)]
+                 + g._mix_args("U"))
 
     def run_explicit(self, steps, chunk=500, report=None, first_order_steps=0, time_accurate=False,
                      snapshot=None):

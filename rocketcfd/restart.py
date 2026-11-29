@@ -112,6 +112,13 @@ def _reseed_near_walls(n, vals, h_src, verbose=True, band=1.5):
               + (f", {int((~ok).sum())} non-finite" if not ok.all() else ""))
 
 
+def _gamma_mix(Y, ga, two, Ra=287.05):
+    gb, Rb = float(two["gamma"]), float(two["R"])
+    R = Y * Rb + (1 - Y) * Ra
+    cv = Y * Rb / (gb - 1) + (1 - Y) * Ra / (ga - 1)
+    return 1.0 + R / cv
+
+
 def load(runner, path, gamma=None, verbose=True, rotate_x=0.0):
     """Fill `runner` (Solver or PatchGrid) from a restart file. Returns 'exact' or 'interpolated'.
 
@@ -152,13 +159,24 @@ def load(runner, path, gamma=None, verbose=True, rotate_x=0.0):
             nbad = int((~np.isfinite(o["U"]).all(0)).sum())
             if nbad and verbose:
                 print(f"restart: WARNING old grid {i} holds {nbad} non-finite cells")
-            W = cons_to_prim(torch.as_tensor(o["U"], dtype=torch.float64), gam, 1e-9, 1e-6).numpy()
+            Uo = torch.as_tensor(o["U"], dtype=torch.float64)
+            Yo = None
+            if "Q" in o:
+                Yo = np.clip(o["Q"] / np.maximum(o["U"][0], 1e-30), 0.0, 1.0)
+            go = gam
+            if Yo is not None and getattr(g0, "two_species", None):
+                go = torch.as_tensor(_gamma_mix(Yo, gam, g0.two_species))     # the old run's own gas
+            W = cons_to_prim(Uo, go, 1e-9, 1e-6).numpy()
             if rotate_x:
                 cr, sr = np.cos(rotate_x), np.sin(rotate_x)
                 W[2], W[3] = cr * W[2] - sr * W[3], sr * W[2] + cr * W[3]
             fields = [W[c] for c in range(5)]
             if "K" in o:
                 fields += [o["K"] / np.maximum(W[0], 1e-12), o["O"] / np.maximum(W[0], 1e-12)]
+            else:
+                fields += [np.zeros_like(W[0]), np.zeros_like(W[0])]
+            fields.append(Yo if Yo is not None else np.zeros_like(W[0]))      # exhaust fraction (index 7)
+            have_y = Yo is not None
             lo = [o["faces"][d][0] for d in range(3)]
             hi = [o["faces"][d][-1] for d in range(3)]
             interps.append((lo, hi, [RegularGridInterpolator(ax, f, bounds_error=False, fill_value=None)
@@ -167,7 +185,7 @@ def load(runner, path, gamma=None, verbose=True, rotate_x=0.0):
             X, Y, Z = np.meshgrid(*n.axes, indexing="ij")
             P = np.stack([X.ravel(), Y.ravel(), Z.ravel()], -1)
             done = np.zeros(len(P), bool)
-            vals = np.zeros((7, len(P)))
+            vals = np.zeros((8, len(P)))
             h_src = np.zeros(len(P))                              # cell size of the old grid used
             have_turb = False
             for (lo, hi, its), hs in zip(interps, h_old):
@@ -177,7 +195,7 @@ def load(runner, path, gamma=None, verbose=True, rotate_x=0.0):
                 for c, it in enumerate(its):
                     vals[c, ins] = it(P[ins])
                 h_src[ins] = hs
-                have_turb |= len(its) == 7
+                have_turb |= "K" in old[0]
                 done |= ins
             if (~done).any():                                     # outside every old grid: nearest
                 lo, hi, its = interps[-1]
@@ -189,7 +207,16 @@ def load(runner, path, gamma=None, verbose=True, rotate_x=0.0):
             W = vals[:5].reshape((5,) + shape)
             W[0] = np.maximum(W[0], 1e-6)
             W[4] = np.maximum(W[4], 1e-3)
-            n.U.copy_(prim_to_cons(torch.as_tensor(W, dtype=n.dtype, device=n.device), n.gamma))
+            gn = n.gamma
+            Yn = np.clip(vals[7].reshape(shape), 0.0, 1.0) if have_y else None
+            if Yn is not None and getattr(n, "two_species", None):
+                gn = torch.as_tensor(_gamma_mix(Yn, n.gamma, n.two_species), dtype=n.dtype, device=n.device)
+            n.U.copy_(prim_to_cons(torch.as_tensor(W, dtype=n.dtype, device=n.device), gn))
+            if getattr(n, "tracer", False) and Yn is not None:
+                n.Q_buf.copy_(torch.as_tensor(W[0] * Yn, dtype=n.dtype, device=n.device))
+                if n.backend == "warp":
+                    n.Q1_buf.copy_(n.Q_buf)
+            n.t = t                 # time goes on (steps start again: first-order start-up steps apply)
             if n.turbulence and have_turb:
                 rho = torch.as_tensor(W[0], dtype=n.dtype, device=n.device)
                 n.K_buf.copy_(rho * torch.as_tensor(np.maximum(vals[5].reshape(shape), 0.0), dtype=n.dtype, device=n.device))

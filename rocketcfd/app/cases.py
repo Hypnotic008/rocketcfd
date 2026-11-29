@@ -281,6 +281,9 @@ def _hs_fields():
         Field("time", "Physical time [s]", "float", 0.08, "Flow time to simulate. Leave ~40 ms after all six "
               "engines reach full thrust.", G5, lo=0.001, hi=5, step=0.01, always=True),
         Field("cfl", "CFL", "float", 0.6, "", G5, lo=0.1, hi=0.9, step=0.05, advanced=True),
+        Field("single-gas", "Exhaust as air (single gas)", "bool", False, "Runs before Nov 29: the exhaust treated as "
+              "air (gamma 1.4). Default: two-species gas, the exhaust with Raptor's own gamma and gas constant.", G5,
+              advanced=True),
         Field("no-tracer", "No exhaust tracer", "bool", False, "Saves ~25 % GPU memory; gas temperatures then "
               "estimate the exhaust share from the total enthalpy.", G5, advanced=True),
         Field("checkpoint-min", "Checkpoint every [min]", "float", 30.0, "", G5, lo=0, hi=600, step=10,
