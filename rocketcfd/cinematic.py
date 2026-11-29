@@ -334,6 +334,10 @@ def main(argv=None):
     ap.add_argument("--quantity", choices=["temperature", "pressure"], default="temperature",
                     help="hotstage: surface colouring")
     ap.add_argument("--no-volume", action="store_true", help="hotstage: no plume volume rendering (faster)")
+    ap.add_argument("--no-ghost", action="store_true",
+                    help="hotstage cutaway: leave the near half out instead of drawing it see-through")
+    ap.add_argument("--diagnose", action="store_true",
+                    help="hotstage: print what the first frame draws (wall values, plume voxels, versions)")
     ap.add_argument("--panels", choices=["temperature-pressure", "schlieren"], default="temperature-pressure",
                     help="hotstage: side panels (schlieren: density-gradient schlieren over gas temperature)")
     ap.add_argument("--no-vortices", action="store_true", help="flow: no vortex surfaces")
@@ -380,6 +384,7 @@ def main(argv=None):
                                     (f"_f{a.still_frame}" if a.still_frame is not None else "") + f".{ext}")
         render_hotstage(a.folder, out, a.quantity, a.camera, a.width, a.height, a.fps, tween=max(a.tween, 1),
                         start=a.start, still_frame=a.still_frame, title=a.title, volume=not a.no_volume, plane=a.plane, panels=a.panels,
+                        ghost=not a.no_ghost, diagnose=a.diagnose,
                         progress=lambda i, n: print(f"frame {i}/{n}", flush=True))
         print(f"wrote {out}")
         return

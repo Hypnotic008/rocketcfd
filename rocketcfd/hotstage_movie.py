@@ -150,7 +150,7 @@ def _plate_rims(S, PB):
 
 def render_hotstage(folder, out, quantity="temperature", camera="cutaway", width=1920, height=1080, fps=30,
                     tween=3, start=0, still_frame=None, title=None, progress=None, volume=True, plane="xy",
-                    panels="temperature-pressure", histories=True):
+                    panels="temperature-pressure", histories=True, ghost=True, diagnose=False):
     """panels: 'temperature-pressure' (the side panels) or 'schlieren' (density-gradient
     schlieren over gas temperature). histories: a small plot of the plates' pressure and gas
     temperature against time, with a cursor."""
@@ -191,7 +191,12 @@ def render_hotstage(folder, out, quantity="temperature", camera="cutaway", width
     statics = _static_meshes(S, PB)
     cut = camera == "cutaway"
     ghosts = []
-    if cut:                                   # remove the near half (y < 0, camera side)
+    if cut and not ghost:
+        def keep_far(pd):
+            return pd.clip(normal=(0, 1, 0), origin=(0, 0.0, 0), invert=False) if pd.n_points else pd
+        parts = [(n, sl, keep_far(pd) if n in ("truss", "ship aft") else pd) for n, sl, pd in parts]
+        statics = [keep_far(s_) for s_ in statics]
+    elif cut:                                   # remove the near half (y < 0, camera side)
         def keep_far(pd):
             return pd.clip(normal=(0, 1, 0), origin=(0, 0.0, 0), invert=False) if pd.n_points else pd   # keeps y > 0
 
@@ -234,8 +239,15 @@ def render_hotstage(folder, out, quantity="temperature", camera="cutaway", width
 
     pl = pv.Plotter(off_screen=True, window_size=(W3, height))
     pl.set_background(C_BG)
+    # depth peeling: see-through surfaces (the ghosted near half) sorted correctly against the
+    # coloured ones and the plume volume on GPU OpenGL (without it some drivers drew the ghosts
+    # opaque and hid the colours and the plume)
     try:
-        pl.enable_anti_aliasing("ssaa")
+        pl.enable_depth_peeling(number_of_peels=8, occlusion_ratio=0.0)
+    except Exception:                                     # noqa: BLE001
+        pass
+    try:
+        pl.enable_anti_aliasing("fxaa")
     except Exception:                                     # noqa: BLE001
         pass
     pl.remove_all_lights()
@@ -288,8 +300,17 @@ def render_hotstage(folder, out, quantity="temperature", camera="cutaway", width
         if quantity != "temperature":
             qv = qv / 1e3
         pl.clear_actors()
+        if diagnose and fi == 0:
+            import vtk
+            print(f"diagnose: pyvista {pv.__version__}, VTK {vtk.vtkVersion.GetVTKVersion()}; snapshot t = "
+                  f"{float(A['t']) * 1e3:.2f} ms; wall values {qkey}: {qv.size} vertices, "
+                  f"{int(np.isfinite(qv).sum())} with data")
         for (name, sl, pd), mp in zip(parts, maps):
             vals = qv[sl][mp]
+            if diagnose and fi == 0:
+                fin = np.isfinite(vals)
+                print(f"diagnose:   {name:14s} {pd.n_points:7d} points drawn, {int(fin.sum()):7d} with data"
+                      + (f", {np.nanmin(vals):.0f}..{np.nanmax(vals):.0f}" if fin.any() else ""))
             # no hot gas next to the wall (thin gas, or outside the plume): plain steel
             pd.point_data["q"] = np.where(np.isfinite(vals), np.maximum(vals, clim[0]), np.nan)
             pl.add_mesh(pd, scalars="q", cmap=cmap, clim=clim, log_scale=log, smooth_shading=True,
@@ -298,7 +319,7 @@ def render_hotstage(folder, out, quantity="temperature", camera="cutaway", width
         for r_ in rims:
             pl.add_mesh(r_, color="#f2f2f2", smooth_shading=True, render=False)
         for s_ in statics:
-            pl.add_mesh(s_, color="#8e949c", metallic=0.6, roughness=0.45, pbr=True, smooth_shading=True, render=False)
+            pl.add_mesh(s_, color="#8e949c", specular=0.4, specular_power=30, smooth_shading=True, render=False)
         for g_ in ghosts:
             pl.add_mesh(g_, color="#c8ced6", opacity=0.13, smooth_shading=True, render=False)
         if volume:
@@ -314,12 +335,19 @@ def render_hotstage(folder, out, quantity="temperature", camera="cutaway", width
                                    origin=(box[0], 0.0 if cut else box[2], box[4]))
                 Tg = _FinestGrid(levs)("T", np.asarray(img.points))
                 img.point_data["T"] = np.clip(np.nan_to_num(Tg, nan=th["T_inf"]), 200, 4000).astype(np.float32)
+                if diagnose and fi == 0:
+                    Tv_ = np.asarray(img.point_data["T"])
+                    print(f"diagnose: plume volume {Tv_.size} voxels from {len(levs)} grids, T {Tv_.min():.0f}..{Tv_.max():.0f} K, "
+                          f"{int((Tv_ > 1000).sum())} voxels above 1000 K")
                 pl.add_volume(img, scalars="T", cmap="inferno", clim=[600.0, 3800.0],
                               opacity=[0.0, 0.0, 0.015, 0.05, 0.11, 0.2], shade=False, mapper="fixed_point",
                               show_scalar_bar=False, render=False)
         pl.camera_position = cam(fi / max(len(frames) - 1, 1))
         pl.camera.view_angle = 30.0
         img3 = pl.screenshot(return_img=True)
+        if diagnose and fi == 0:
+            print(f"diagnose: 3-D image {img3.shape}, mean {img3.mean():.1f}; actors drawn: {len(pl.actors)}"
+                  f"{'' if volume else ' (no volume)'}{'' if ghost else ' (no ghost)'}")
 
         # ---- right column: the plane through the axis
         xs, zs, Ti, Pi, Si, Ri = _plane(mesh, A, th, xs_r, zs_r, plane=plane)
