@@ -46,6 +46,24 @@ guessed aero coefficients in CatchSim (`quatsim/aero.py`).
   - An orbital-entry case with presets.
   - Six quick-start tiles on Home, including re-entry.
   - Orbital-entry runs in the run list.
+* **Hot staging: long runs no longer stall.**
+  - **The stall:** a near-vacuum cell behind the starting plume, sitting at the density floor,
+    could run away to ~1e8 K and 100 km/s. That one cell set a time step 100-400x too small for
+    the whole grid. Simulated time stalled near 2 ms and the hours to go kept climbing.
+  - **The fix:** caps on the model temperature (`--t-max`, 15 000 K) and the speed (`--v-max`,
+    6000 m/s). Stagnated exhaust reaches ~7900 K and the exhaust's top speed is ~4000 m/s, so the
+    real flow is untouched.
+  - **The log:** it names the cell that sets a collapsed step. The hours to go now come from the
+    recent pace.
+* **Hot staging: forces include the plume impact.** The loads used to drop wall samples above
+  1000x the ambient pressure as non-physical. At 65 km that is ~10 kPa, so the plume hitting the
+  dome (~2 MPa) was thrown out. The axial forces in the log and in `loads.json` were therefore far
+  too small (booster about -50 kN instead of ~-13 MN). The bound now scales with the jets'
+  pressures. The wall data behind the report and films (`hotstage.json`, snapshots) was never
+  affected.
+* **Flaps the right way round.** The tip chord now starts at the aft end, giving a straight
+  trailing edge and a swept leading edge; the planform had been mirrored. A run started before
+  this fix keeps its flaps when resumed, so its wall data stays on one surface.
 * **Re-entry film** (`python -m rocketcfd.reentry --film`): the tiles heat up along the
   trajectory, under a plasma sheath.
 * **Glowing-plume films** (`--plume glow`): the exhaust glows by its temperature, with bloom; also

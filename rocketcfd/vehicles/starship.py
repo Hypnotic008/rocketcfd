@@ -34,6 +34,9 @@ class StarshipParams:
     # aft and forward flaps.
     flap_taper: tuple = (0.55, 0.45)
     flap_shape: str = "tapered"              # 'tapered' | 'box' (the earlier plates)
+    # 'leading': the forward edge swept, the trailing edge straight (as built). 'trailing': the
+    # mirrored planform of the runs started before Nov 29 (kept so they resume on the same surface)
+    flap_sweep: str = "leading"
     # hinge fairings along each flap root, and the side aerocovers joining the aft and forward
     # flaps along the barrel: (radius of the fairing, aerocover standoff from the hull, width)
     flap_hinge: tuple = (0.35, 0.45, 0.6)
@@ -188,7 +191,11 @@ def _flaps(X, Y, Z, P: StarshipParams, xs):
             else:                          # on the nose: the root follows the ogive at both ends
                 ra0 = float(ogive_radius(x0 - P.barrel_length, R, P.nose_length))
                 ra1 = float(ogive_radius(x1 - P.barrel_length, R, P.nose_length))
-            V = np.array([[a0, ra0 - 0.25], [a1, ra1 - 0.25], [tip1, rbase + reach], [a0, rbase + reach]])
+            if P.flap_sweep == "trailing":
+                tip0 = a1 - taper * (a1 - a0)
+                V = np.array([[a0, ra0 - 0.25], [a1, ra1 - 0.25], [a1, rbase + reach], [tip0, rbase + reach]])
+            else:
+                V = np.array([[a0, ra0 - 0.25], [a1, ra1 - 0.25], [tip1, rbase + reach], [a0, rbase + reach]])
             box = (np.abs(X - 0.5 * (a0 + a1)) < 0.5 * (a1 - a0) + 1.0) & (r > rbase - 1.5) & \
                 (r < rbase + reach + 1.5) & (np.abs(t) < 2.0)
             d = np.full(np.shape(X), 1.0e3)

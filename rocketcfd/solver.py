@@ -1580,7 +1580,10 @@ class Solver:
                     Wb_t = Wf[:, tf["b_t"]].double().cpu().numpy()
         # a non-physical cell state (e.g. a runaway cell boxed in by thin plates) must not wreck the
         # totals: leave such samples out and say where they are
-        lim = 1e3 * self.W_inf[4]
+        # (with engine jets the walls they hit see ~10-20x the exit pressure, which at altitude
+        # is 1e4-1e5 x the ambient: bound by the jets' pressures too, or the impingement itself
+        # is thrown out of the loads)
+        lim = 1e3 * max([self.W_inf[4]] + [float(jt["p"]) for jt in self.jets])
         pbn = pb.double().cpu().numpy()
         bad_ib = ~np.isfinite(pbn) | (pbn <= 0) | (pbn > lim)
         pbn = np.where(bad_ib, self.W_inf[4], pbn)

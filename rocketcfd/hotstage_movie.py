@@ -171,7 +171,7 @@ def _static_meshes(S, PB, cache=None, h=0.12):
     from skimage.measure import marching_cubes
     from .vehicles.starship import starship_sdf
     from .vehicles.super_heavy import super_heavy_sdf
-    key = f"stack_{S.sep_gap:.2f}_{S.sl_cant:.1f}_{S.vac_cant:.1f}_{h:.3f}_v3"   # v3: flap planform fixed
+    key = f"stack_{S.sep_gap:.2f}_{S.sl_cant:.1f}_{S.vac_cant:.1f}_{h:.3f}_{S.flap_sweep}_v3"
     if cache and os.path.exists(cache):
         with np.load(cache) as d:
             if str(d.get("key", "")) == key:
@@ -244,7 +244,8 @@ def render_hotstage(folder, out, quantity="temperature", camera="cutaway", width
     ring = meta.get("grid", {}).get("ring", "v3")
     geo = meta.get("geometry", {})
     S = StarshipParams(ring_style="v3_truss" if ring == "v3" else "vented", sl_cant=float(geo.get("sl_cant", 0.0)),
-                       vac_cant=float(geo.get("vac_cant", 0.0)), sep_gap=float(geo.get("gap", 0.0)))
+                       vac_cant=float(geo.get("vac_cant", 0.0)), sep_gap=float(geo.get("gap", 0.0)),
+                       flap_sweep=str(geo.get("flap_sweep", "trailing")))      # (runs before the fix: mirrored)
     PB = v3_params(fin_model=str(meta.get("geometry", {}).get("fins", "none")))
     field = _Field(mesh, th)
 

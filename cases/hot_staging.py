@@ -112,8 +112,17 @@ def main(argv=None):
     q = 0.5 * rho * V * V
     print(f"alt {a.alt/1e3:.1f} km  p {p:.2f} Pa  rho {rho:.2e}  V {V:.0f} m/s  M {a.mach}  q {q/1e3:.2f} kPa")
     PB = v3_params(fin_model=a.fins)
+    # flap planform: a run resumed from before the Nov 29 fix keeps the (mirrored) flaps it started
+    # with, so its wall-data mesh and snapshots stay one surface
+    flap_sweep = "leading"
+    if a.resume and os.path.exists(os.path.join(a.out, "loads.json")):
+        with open(os.path.join(a.out, "loads.json")) as fh:
+            flap_sweep = json.load(fh).get("geometry", {}).get("flap_sweep", "trailing")
+        if flap_sweep == "trailing":
+            print("resume: this run started with the earlier (mirrored) flap planform: keeping it so the wall "
+                  "data and snapshots stay on one surface; new runs get the corrected flaps")
     S = StarshipParams(ring_style="v3_truss" if a.ring == "v3" else "vented", sl_cant=a.sl_cant, vac_cant=a.vac_cant,
-                       sep_gap=a.gap)
+                       sep_gap=a.gap, flap_sweep=flap_sweep)
     ring_sdf = lambda X, Y, Z: interstage_sdf(X, Y, Z, S, PB.tank_top_x, PB.dome_rise)
     sdf = lambda X, Y, Z: np.minimum(np.minimum(super_heavy_sdf(X, Y, Z, PB), ring_sdf(X, Y, Z)),
                                      starship_sdf(X, Y, Z, S))
@@ -346,7 +355,8 @@ def main(argv=None):
 
     def write_loads():
         res = dict(condition=dict(alt=a.alt, mach=a.mach, aoa=a.aoa, V=V, q=q, p=p, rho=rho, T=T),
-                   geometry=dict(ring=a.ring, sl_cant=a.sl_cant, vac_cant=a.vac_cant, gap=a.gap, fins=a.fins),
+                   geometry=dict(ring=a.ring, sl_cant=a.sl_cant, vac_cant=a.vac_cant, gap=a.gap, fins=a.fins,
+                                 flap_sweep=S.flap_sweep),
                    grid=dict(h=a.h, ring=a.ring, ring_h=a.ring_h, wall_h=a.wall_h,
                              cells=int(sum(np.prod(g_.n) for g_ in grids)), steps=s.step_count,
                              wall_s=time.time() - t0, solver="explicit time-accurate"),
