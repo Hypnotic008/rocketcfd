@@ -151,7 +151,8 @@ class HotStagePage(QtWidgets.QWidget):
         self.tabs = QtWidgets.QTabWidget()
         self.views = {}
         for key, title in (("hotstage_history.png", "History"), ("hotstage_plates.png", "Per plate"),
-                           ("hotstage_dome_map.png", "Dome map"), ("compare", "Comparison")):
+                           ("hotstage_dome_map.png", "Dome map"), ("compare", "Comparison"),
+                           ("separation", "Separation")):
             v = ImageView()
             self.views[key] = v
             self.tabs.addTab(v, title)
@@ -233,6 +234,12 @@ class HotStagePage(QtWidgets.QWidget):
             if key == "compare":
                 cmp_ = sorted(glob.glob(os.path.join(folder, "compare*", "hotstage_compare.png")), key=os.path.getmtime)
                 v.set_image(cmp_[-1] if cmp_ else None)
+            elif key == "separation":
+                # a gap run of a separation ladder: its parent holds separation.png
+                sp = os.path.join(os.path.dirname(os.path.normpath(folder)), "separation.png")
+                v.set_image(sp if os.path.exists(sp) else None)
+                if not os.path.exists(sp):
+                    v.setText("Not part of a separation ladder (python cases/hot_staging_separation.py)")
             else:
                 v.set_image(os.path.join(rep, key))
         # media
