@@ -68,7 +68,7 @@ launch-abort work:
    aft cavity, crosses the gap, spreads on the dome and leaves between the truss tubes. A slow
    camera orbit, and the 90 % surface glowing faintly.
 2. **"The air around the booster" fly-along:** the wind film with a camera travelling from the
-   engine end to the grid fins, slow motion near the fins.
+   engine end to the grid fins, slow motion near the fins. **Done:** `windfilm --camera flyalong`.
 3. **Hot staging to catch, one take (CatchSim):** the new prologue, then the full return. Re-render
    with `viz3d/tools/hotstage_export.py` once your v4 run finishes, so the glow follows the CFD.
 4. **Ship entry from orbit:** `python -m rocketcfd.reentry --film`. The tiles heat up and the plasma

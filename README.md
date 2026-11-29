@@ -128,7 +128,8 @@ guessed aero coefficients in CatchSim (`quatsim/aero.py`).
   - `--plume lava`: NASA LAVA's look, the exhaust mass fraction with its 90 % surface.
   - `--camera stack`: the whole stack at full width.
   - `--compare`: two runs side by side.
-  - `python -m rocketcfd.windfilm`: the clean booster film, only the air flowing along it.
+  - `python -m rocketcfd.windfilm`: the clean booster film, only the air flowing along it
+    (`--camera flyalong` for the close fly-along to the grid fins).
   - `python -m rocketcfd.windfilm --unsteady`: the pressure-fluctuation volume of an LES run.
 * **Re-entry.**
   - The trajectory is 3-D, with heading, crossrange and bank reversals.
@@ -653,6 +654,8 @@ steel booster on a dark background and nothing but the air.
 - Undisturbed air is faint; the lines brighten where the booster turns or slows the air.
 - The air on the camera's side fades out, so it shows the flow around the body instead of veiling it.
 - `--vortices` adds the vortex surfaces. Needs 3-D snapshots (`--snapshots N --snap-volume 1`).
+- `--camera flyalong`: the camera travels close along the hull from the engines to the grid fins,
+  swinging round to look back down the body, and the air slows to a third at the fins.
 
 **Where the flow is unsteady** (`python -m rocketcfd.windfilm results/<LES run> --unsteady`):
 - The pressure fluctuation p' rms / q over the recorded snapshots, as a glowing volume around the

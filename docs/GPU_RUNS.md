@@ -77,6 +77,10 @@ python -m rocketcfd.windfilm results/sh_les
 ```
 
 ```bash
+python -m rocketcfd.windfilm results/sh_les --camera flyalong
+```
+
+```bash
 python -m rocketcfd.windfilm results/sh_les --unsteady --start 40
 ```
 

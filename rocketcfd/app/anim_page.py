@@ -12,6 +12,8 @@ from .common import ROOT, RESULTS, hint, mpl_canvas, new_process, open_path, pyt
 
 MOVIES = [
     ("The air around the booster: clean film, streaks only (needs 3-D snapshots)", "-m rocketcfd.windfilm", []),
+    ("The air around the booster, fly-along: engines to grid fins, slow motion at the fins", "-m rocketcfd.windfilm",
+     ["--camera", "flyalong"]),
     ("Where the flow is unsteady: pressure-fluctuation volume (PNG, LES runs)", "-m rocketcfd.windfilm", ["--unsteady"]),
     ("Flow over the booster and through the fins (3-D model + tracer streaks, needs 3-D snapshots)", "-m rocketcfd.cinematic", ["--mode", "flow"]),
     ("Flow surfaces + oil-flow lines on the hull, no streaks (needs 3-D snapshots)", "-m rocketcfd.cinematic", ["--mode", "flow", "--no-streaks", "--oil-flow"]),

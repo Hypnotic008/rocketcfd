@@ -55,7 +55,9 @@ def _q_criterion(U, h):
 
 
 def render_wind(folder, out, width=1920, height=1080, fps=30, tween=4, still_frame=None, n_lines=1800,
-                q_frac=0.985, start=0, title=None, progress=None, dash_speed=None, vortices=False):
+                q_frac=0.985, start=0, title=None, progress=None, dash_speed=None, vortices=False, camera="dolly"):
+    """camera: 'dolly' (three-quarter view, drifting along the body) or 'flyalong' (close, from
+    the engines up to the grid fins, easing in and the air slowing to a third near the fins)."""
     import pyvista as pv
     from .cinematic import vehicle_meshes
     from .hotstage_movie import bloom
@@ -116,6 +118,7 @@ def render_wind(folder, out, width=1920, height=1080, fps=30, tween=4, still_fra
 
     n = len(files)
     frames = [(i, k / tween) for i in range(n - 1) for k in range(tween)] + [(n - 1, 0.0)]
+    n_all = len(frames)
     if still_frame is not None:
         frames = [frames[min(still_frame, len(frames) - 1)]]
     cache = {}
@@ -145,7 +148,12 @@ def render_wind(folder, out, width=1920, height=1080, fps=30, tween=4, still_fra
     steel = None
     lam = 0.09 * L                                          # dash spacing
     dash_speed = dash_speed or 0.55 * L                     # dashes per second of film, in metres
+    t_dash = 0.0                                            # film time the dashes have run (slow motion)
     for fi, (i, fr) in enumerate(frames):
+        k_cam = fi / max(n_all - 1, 1) if still_frame is None else min(still_frame, n_all - 1) / max(n_all - 1, 1)
+        p_cam = np.sin(0.5 * np.pi * k_cam)                 # fly-along: eases in toward the fins
+        if fi:
+            t_dash += (1.0 - (0.67 * p_cam ** 3 if camera == "flyalong" else 0.0)) / fps
         axes, UA, h = fields(i)
         if fr:
             _, UB, _ = fields(min(i + 1, n - 1))
@@ -177,14 +185,14 @@ def render_wind(folder, out, width=1920, height=1080, fps=30, tween=4, still_fra
                 pos += nn + 1
                 c += 1
             ph = phase0[lid % len(phase0)]
-            t_film = fi / fps
+            t_film = t_dash
             u = np.mod((s_ - dash_speed * t_film) / lam + ph, 1.0)
             dash = np.clip(1.0 - np.abs(u - 0.5) * 3.2, 0.0, 1.0) ** 1.5      # a bright dash with a soft tail
             fade_in = np.clip(s_ / (0.15 * L), 0.0, 1.0)
             # the air between the camera (on the -y side) and the booster fades out, so the
             # streaks show the flow round the body instead of veiling it
             P_ = np.asarray(sl.points)
-            near = np.clip((-P_[:, 1] - 0.3 * R) / (0.9 * R), 0.0, 1.0)
+            near = np.clip((-P_[:, 1] - (0.3 if camera != "flyalong" else 0.15) * R) / (0.9 * R), 0.0, 1.0)
             alpha = (0.07 + 0.93 * dev) * (0.25 + 0.75 * dash) * fade_in * (1.0 - 0.92 * near)
             cool = np.array([0.55, 0.72, 1.0])
             white = np.array([1.0, 1.0, 1.0])
@@ -218,11 +226,23 @@ def render_wind(folder, out, width=1920, height=1080, fps=30, tween=4, still_fra
             pl.add_mesh(m_, color="#b9bec6", smooth_shading=True, specular=0.6, specular_power=40, diffuse=0.75,
                         ambient=0.12, render=False)
         # camera: three-quarter view from below the windward side, dollying along the body
-        k = fi / max(len(frames) - 1, 1) if still_frame is None else 0.45
-        focus = np.array([bb[0] + (0.38 + 0.2 * k) * L, ctr[1], ctr[2]])
-        eye = focus + 1.3 * np.array([-0.5 * L + 0.45 * L * k, -0.85 * L, 0.38 * L])
-        pl.camera_position = [tuple(eye), tuple(focus), (0.0, 0.0, 1.0)]
-        pl.camera.view_angle = 34.0
+        if camera == "flyalong":
+            # close to the hull, travelling from the engine end to the fins and swinging round
+            # from beside the body to a look back down it
+            focus = np.array([bb[0] + (0.12 + 0.76 * p_cam) * L, ctr[1], ctr[2]])
+            az = np.radians(-100.0 + 45.0 * p_cam)
+            dist = (0.42 - 0.12 * p_cam) * L
+            eye = focus + np.array([dist * np.sin(np.radians(25.0)) * (1.0 - 2.2 * p_cam),
+                                    dist * np.cos(-az - np.pi / 2), 0.35 * dist])
+            eye[1] = focus[1] - abs(eye[1] - focus[1])          # stay on the near (-y) side
+            pl.camera_position = [tuple(eye), tuple(focus), (0.0, 0.0, 1.0)]
+            pl.camera.view_angle = 42.0
+        else:
+            k = k_cam
+            focus = np.array([bb[0] + (0.38 + 0.2 * k) * L, ctr[1], ctr[2]])
+            eye = focus + 1.3 * np.array([-0.5 * L + 0.45 * L * k, -0.85 * L, 0.38 * L])
+            pl.camera_position = [tuple(eye), tuple(focus), (0.0, 0.0, 1.0)]
+            pl.camera.view_angle = 34.0
         pl.add_text(title or "Super Heavy coming home: the air around it", position="upper_left", font_size=13,
                     color="#d8dde6")
         pl.add_text("air from upstream, brighter where the booster turns or slows it"
@@ -325,6 +345,8 @@ def main(argv=None):
     ap.add_argument("--vortices", action="store_true", help="also the vortex surfaces (Q-criterion)")
     ap.add_argument("--q-frac", type=float, default=0.985, help="vortex level: quantile of positive Q")
     ap.add_argument("--start", type=int, default=0, help="first snapshot")
+    ap.add_argument("--camera", choices=["dolly", "flyalong"], default="dolly",
+                    help="flyalong: close along the hull from the engines to the grid fins, slow motion at the fins")
     ap.add_argument("--width", type=int, default=1920)
     ap.add_argument("--height", type=int, default=1080)
     ap.add_argument("--title", default=None)
@@ -336,9 +358,10 @@ def main(argv=None):
         render_unsteadiness(a.folder, out, start=a.start, width=a.width, height=a.height, title=a.title)
         print(f"wrote {out}")
         return
-    out = a.out or os.path.join(a.folder, "wind.png" if a.still_frame is not None else "wind.mp4")
+    stem = "wind" if a.camera == "dolly" else "wind_flyalong"
+    out = a.out or os.path.join(a.folder, stem + (".png" if a.still_frame is not None else ".mp4"))
     render_wind(a.folder, out, a.width, a.height, tween=a.tween, still_frame=a.still_frame, n_lines=a.lines,
-                q_frac=a.q_frac, start=a.start, title=a.title, vortices=a.vortices,
+                q_frac=a.q_frac, start=a.start, title=a.title, vortices=a.vortices, camera=a.camera,
                 progress=lambda i, n: print(f"frame {i}/{n}", flush=True) if i % 20 == 0 or i == n else None)
     print(f"wrote {out}")
 
