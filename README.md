@@ -1127,8 +1127,11 @@ python -m rocketcfd.reentry --cfd-table results/reentry_table/reentry_aero.csv -
      heading error inside a deadband (10° at entry speed, narrowing as the ship slows), and the
      bank magnitude closes the range. Over the rotating Earth from the equator to 3° S 36° E,
      about 4000 km, it ends 2 km from the target at 20 km altitude.
-4. **Tile heating by area.** Combine the windward heating map with the flap hinge and leeward
-   hot spots (flight footage shows these).
+4. **Tile heating by area.** Done as engineering factors (`surface_heating(hot_spots=True)`,
+   the default): gap heating along the flap hinges (2.5× within 0.8 m, from Shuttle elevon-cove
+   and gap data), crossflow spilling over the belly's edges, and leeward vortex reattachment.
+   At peak heating the hinge strips reach ~2100 K against ~1700 K on the open belly. Next: take
+   the factors from the effective-γ CFD's surface heating instead.
 5. **Films from the CFD.** The plasma sheath in the film is drawn from the heat flux. Next, take
    it from the shock-layer temperature of the effective-γ CFD (step 2).
 

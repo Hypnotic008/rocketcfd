@@ -564,10 +564,34 @@ def fly(cfg: EntryConfig, aero_mach=(30.0, 20.0, 15.0, 10.0, 7.0, 5.0, 3.0), ver
     return res
 
 
-def surface_heating(res, k=None, pan=None):
+def hinge_lines(S):
+    """[(x0, x1, y, z)] of the four flap hinge lines (ship frame: x from the aft end, belly -y)."""
+    from .vehicles.starship import ogive_radius
+    out = []
+    for (x0, x1, _, _), fwd in ((S.aft_flaps, False), (S.fwd_flaps, True)):
+        for az in S.flap_azimuths:
+            if fwd and S.fwd_flap_lee_shift:
+                az = az - S.fwd_flap_lee_shift if np.cos(np.radians(az) - np.pi / 2) > 0 else az + S.fwd_flap_lee_shift
+            rb = S.radius if not fwd else float(ogive_radius(0.5 * (x0 + x1) - S.barrel_length, S.radius,
+                                                             S.nose_length))
+            th = np.radians(az)
+            out.append((S.x_aft + x0, S.x_aft + x1, rb * np.cos(th), rb * np.sin(th)))
+    return out
+
+
+def surface_heating(res, k=None, pan=None, hot_spots=True):
     """Heat flux and radiative-equilibrium temperature on every panel at history index k (default:
     peak stagnation heating): q = q_stag(R_nose) (cos t)^1.5 on windward panels, 3 % of it on the
-    lee side (and as the floor where the windward incidence is grazing); returns (q [W/m^2], T [K]) per panel."""
+    lee side (and as the floor where the windward incidence is grazing).
+
+    hot_spots: the places the smooth map misses and flight footage shows burning (engineering
+    factors, each an estimate):
+      * crossflow over the belly's edges: the flow spilling around the chines keeps the heating up
+        past where Newtonian incidence goes to zero (12 % of q_stag at grazing, gone by 20 deg lee)
+      * flap hinges: gap and step heating along the roots, 2.5x the local flux within 0.8 m
+        (Shuttle elevon-cove and gap data: 1.5-3x)
+      * leeward vortex reattachment: twice the lee floor within 30 deg of the lee centreline
+    Returns (q [W/m^2], T [K], k)."""
     if k is None:
         k = int(np.argmax(res["q_stag"]))
     pan = res["panels"] if pan is None else pan
@@ -577,6 +601,17 @@ def surface_heating(res, k=None, pan=None):
     cos_t = -(pan["n"] @ u)
     q_s = res["q_stag"][k]
     q = np.maximum(q_s * np.clip(cos_t, 0, 1) ** 1.5, 0.03 * q_s)
+    if hot_spots:
+        c = pan["c"]
+        q = np.maximum(q, q_s * 0.12 * np.clip(1.0 + cos_t / 0.34, 0.0, 1.0) * (cos_t <= 0.12))
+        lee = c[:, 1] / np.maximum(np.hypot(c[:, 1], c[:, 2]), 1e-9) > np.cos(np.radians(30.0))
+        q = np.where(lee & (cos_t < 0), np.maximum(q, 0.06 * q_s), q)
+        S = pan.get("S")
+        if S is not None:
+            gap = np.zeros(len(q), bool)
+            for x0, x1, yh, zh in hinge_lines(S):
+                gap |= (c[:, 0] > x0 - 0.3) & (c[:, 0] < x1 + 0.3) & (np.hypot(c[:, 1] - yh, c[:, 2] - zh) < 0.8)
+            q = np.where(gap, 2.5 * q, q)
     T = (q / (cfg["emissivity"] * SIGMA)) ** 0.25
     return q, T, k
 
