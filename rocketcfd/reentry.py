@@ -856,7 +856,7 @@ def film(res, path, seconds=24.0, fps=30, width=1920, height=1080, progress=None
                               + (f" to {cfg['aoa_final']:.0f}° flown by the flaps" if pitch and cfg.get('aoa_final') else
                                  (" held by the flaps" if pitch else "")) + f", bank {cfg['bank']:.0f}°; "
                               "sheath brightness follows the heat flux (illustrative)", color="#8a8a8a", fontsize=9)
-        ax = fig.add_axes([0.73, 0.08, 0.24, 0.22], facecolor=(0, 0, 0, 0.45))
+        ax = fig.add_axes([0.73, 0.12, 0.24, 0.18], facecolor=(0, 0, 0, 0.45))
         ax.plot(res["s"] / 1e3, res["h"] / 1e3, color="#555a62", lw=1)
         ax.plot(res["s"][:k + 1] / 1e3, res["h"][:k + 1] / 1e3, color="#ffb27a", lw=1.8)
         ax.plot([res["s"][k] / 1e3], [h_], "o", color="white", ms=4)
@@ -865,6 +865,20 @@ def film(res, path, seconds=24.0, fps=30, width=1920, height=1080, progress=None
         ax.tick_params(colors="#9c9c9c", labelsize=7)
         for s_ in ax.spines.values():
             s_.set_color("#30343a")
+        # ground track: where it is over the Earth, the target, the bank (reversals show as the turns)
+        if "lon" in res:
+            gx = fig.add_axes([0.73, 0.39, 0.205, 0.16], facecolor=(0, 0, 0, 0.45))
+            gx.plot(res["lon"], res["lat"], color="#555a62", lw=1)
+            gx.plot(res["lon"][:k + 1], res["lat"][:k + 1], color="#9fd3ff", lw=1.8)
+            gx.plot([res["lon"][k]], [res["lat"][k]], "o", color="white", ms=4)
+            if cfg.get("target"):
+                gx.plot([cfg["target"][1]], [cfg["target"][0]], "x", color="#f2a600", ms=8, mew=2)
+            gx.set_xlabel("longitude [deg]", color="#9c9c9c", fontsize=8)
+            gx.set_ylabel("latitude [deg]", color="#9c9c9c", fontsize=8)
+            gx.tick_params(colors="#9c9c9c", labelsize=7)
+            gx.set_title(f"ground track    bank {res['bank'][k]:+4.0f}°", color="#c8c8c8", fontsize=9, loc="left")
+            for s_ in gx.spines.values():
+                s_.set_color("#30343a")
         cax = fig.add_axes([0.955, 0.4, 0.01, 0.4])
         cb = fig.colorbar(matplotlib.cm.ScalarMappable(norm=mc.Normalize(250, 1800), cmap=tile), cax=cax)
         cb.ax.tick_params(colors="#c8c8c8", labelsize=8)
