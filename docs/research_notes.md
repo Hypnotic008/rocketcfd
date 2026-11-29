@@ -62,6 +62,16 @@ launch-abort work:
 - **Next:**
   - fill the CFD aero table on the GPU;
 
+## Tile heating hot spots
+
+- Flight footage of the ship's entries shows burning at the flap hinges and along the belly's
+  edges, which a smooth Newtonian heating map misses.
+- Shuttle data for gaps, steps and the elevon cove give heating 1.5-3x the smooth-surface value.
+  Crossflow spilling round a flat-bottomed body keeps the edges hot past grazing incidence.
+- **Done here:** `surface_heating(hot_spots=True)`: 2.5x gap heating along the hinges, belly-edge
+  crossflow, leeward reattachment. The tile map and the film show the hinge strips.
+- **Next:** take the factors from the effective-γ CFD's own wall heat flux.
+
 ## Ideas for new videos
 
 1. **Hot staging, LAVA style:** `--plume lava` on your v4 run. The exhaust fraction fills the
