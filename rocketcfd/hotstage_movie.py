@@ -54,7 +54,8 @@ class _Field:
             sol = m["vol_solid"]
             out.append(((m["vx"], m["vy"], m["vz"]), dict(T=_fill_solid(T, sol), p=_fill_solid(p, sol),
                         V=self._speed(snap["vol_rho"], snap["vol_u"], snap["vol_v"], snap["vol_w"], sol),
-                        G=self._glow(T, snap["vol_rho"], snap.get("vol_Y"), sol))))
+                        G=self._glow(T, snap["vol_rho"], snap.get("vol_Y"), sol),
+                        Y=self._yfrac(snap["vol_rho"], snap.get("vol_Y"), sol))))
         for k in range(self.np_):
             if f"p{k}_rho" not in snap:
                 continue
@@ -63,7 +64,8 @@ class _Field:
             sol = m[f"p{k}_solid"]
             out.append(((m[f"p{k}_x"], m[f"p{k}_y"], m[f"p{k}_z"]), dict(T=_fill_solid(T, sol), p=_fill_solid(p, sol),
                         V=self._speed(snap[f"p{k}_rho"], snap[f"p{k}_u"], snap[f"p{k}_v"], snap[f"p{k}_w"], sol),
-                        G=self._glow(T, snap[f"p{k}_rho"], snap.get(f"p{k}_Y"), sol))))
+                        G=self._glow(T, snap[f"p{k}_rho"], snap.get(f"p{k}_Y"), sol),
+                        Y=self._yfrac(snap[f"p{k}_rho"], snap.get(f"p{k}_Y"), sol))))
         return out
 
     def _glow(self, T, rho, Y, solid):
@@ -74,6 +76,14 @@ class _Field:
         if Y is not None:
             ok &= np.asarray(Y, np.float64) >= 0.15
         return np.where(ok, T, 200.0)
+
+    def _yfrac(self, rho, Y, solid):
+        """Exhaust mass fraction (0 without the tracer), 0 in solid cells and in gas too thin to
+        matter."""
+        if Y is None:
+            return np.zeros(np.shape(rho))
+        return np.where(solid | (np.asarray(rho, np.float64) < self.th["rho_min"]), 0.0,
+                        np.clip(np.asarray(Y, np.float64), 0.0, 1.0))
 
     def _speed(self, rho, u, v, w, solid):
         """Gas speed, zero in solid cells and in gas too thin to matter (rho < rho_min)."""
@@ -92,6 +102,7 @@ def _plane(mesh, snap, th, xr, zr, h=0.03, plane="xy"):
     T_img = np.full(X.size, np.nan)
     p_img = np.full(X.size, np.nan)
     r_img = np.full(X.size, np.nan)
+    y_img = np.full(X.size, np.nan)
     sol_img = np.zeros(X.size, bool)
     p_inf = float(mesh["p_inf"])
 
@@ -107,7 +118,7 @@ def _plane(mesh, snap, th, xr, zr, h=0.03, plane="xy"):
         sel = np.all((P >= lo) & (P <= hi), axis=1)
         if not sel.any():
             return
-        for arr, img in ((T, T_img), (pp, p_img), (rho, r_img)):
+        for arr, img in ((T, T_img), (pp, p_img), (rho, r_img)) + (((f, y_img),) if f is not None else ()):
             img[sel] = RGI((a_, b_), arr, bounds_error=False, fill_value=None)(P[sel])
         sol_img[sel] = RGI((a_, b_), solid.astype(float), method="nearest", bounds_error=False, fill_value=None)(P[sel]) > 0.5
 
@@ -126,7 +137,7 @@ def _plane(mesh, snap, th, xr, zr, h=0.03, plane="xy"):
         put(a_, b_, snap[f"pp{k}_{pn}_rho"], snap[f"pp{k}_{pn}_p"], snap[f"pp{k}_{pn}_V"], mesh[f"pp{k}_{pn}_solid"],
             float(np.min(np.diff(a_))), snap.get(f"pp{k}_{pn}_Y"))
     sh = X.shape
-    return xs, zs, T_img.reshape(sh), p_img.reshape(sh), sol_img.reshape(sh), r_img.reshape(sh)
+    return xs, zs, T_img.reshape(sh), p_img.reshape(sh), sol_img.reshape(sh), r_img.reshape(sh), y_img.reshape(sh)
 
 
 def _schlieren(rho, solid, h):
@@ -412,7 +423,7 @@ def render_hotstage(folder, out, quantity="temperature", camera="cutaway", width
             levs = levs_a if not fr else [((ax_), {k: blend(fa[k], fb[k], fr) for k in fa})
                                           for (ax_, fa), (_, fb) in zip(levs_a, field.levels(B))]
             if levs:
-                hv = 0.09
+                hv = 0.07 if plume in ("lava", "glow") else 0.09
                 dims = [int((box[2 * d + 1] - box[2 * d]) / hv) + 1 for d in range(3)]
                 if cut:
                     dims[1] = int((box[3] - 0.0) / hv) + 1
@@ -426,6 +437,23 @@ def render_hotstage(folder, out, quantity="temperature", camera="cutaway", width
                     img.point_data["V"] = np.clip(np.nan_to_num(Vg, nan=0.0), 0, 4000).astype(np.float32)
                     sc_, cm_, cl_ = "V", "Blues_r", [1500.0, 3800.0]
                     op_ = [0.0, 0.0, 0.02, 0.08, 0.18, 0.3]
+                elif plume == "lava":
+                    # NASA LAVA's plume look: the exhaust mass fraction (smooth by nature: it
+                    # mixes, it does not jump like temperature) from purple to yellow, softened,
+                    # with the 90 % exhaust / air interface as a translucent surface
+                    from scipy.ndimage import gaussian_filter
+                    Yg = _FinestGrid(levs)("Y", np.asarray(img.points))
+                    Yg = gaussian_filter(np.clip(np.nan_to_num(Yg, nan=0.0), 0, 1).reshape(dims[::-1]), 0.8).ravel()
+                    img.point_data["Y"] = Yg.astype(np.float32)
+                    sc_, cm_, cl_ = "Y", "plasma", [0.02, 1.0]
+                    op_ = [0.0, 0.015, 0.04, 0.08, 0.14, 0.22]
+                    try:
+                        iso = img.contour([0.9], scalars="Y")
+                        if iso.n_points:
+                            pl.add_mesh(iso.smooth(n_iter=20), color="#ffe14d", opacity=0.22, smooth_shading=True,
+                                        specular=0.3, render=False)
+                    except Exception:                             # noqa: BLE001
+                        pass
                 elif plume == "glow":
                     # the exhaust glowing by its temperature; only gas that is mostly exhaust
                     # (tracer), so the shock-heated air round the stack stays clear
@@ -459,7 +487,7 @@ def render_hotstage(folder, out, quantity="temperature", camera="cutaway", width
                   f"{'' if volume else ' (no volume)'}{'' if ghost else ' (no ghost)'}")
 
         # ---- right column: the plane through the axis
-        xs, zs, Ti, Pi, Si, Ri = _plane(mesh, A, th, xs_r, zs_r, plane=plane)
+        xs, zs, Ti, Pi, Si, Ri, Yi = _plane(mesh, A, th, xs_r, zs_r, plane=plane)
         dpi = 100
         fig = plt.figure(figsize=(WP / dpi, height / dpi), dpi=dpi, facecolor=C_BG)
         rows_ = [(Ti, "inferno", "Gas temperature [K]", matplotlib.colors.Normalize(300, 3800)),
@@ -472,6 +500,13 @@ def render_hotstage(folder, out, quantity="temperature", camera="cutaway", width
             a2 = np.where(Si, np.nan, arr)
             im = ax.imshow(a2.T, origin="lower", extent=[xs[0], xs[-1], zs[0], zs[-1]], cmap=cm, norm=norm,
                            interpolation="bilinear", aspect="equal")
+            if np.isfinite(Yi).any():
+                # the exhaust / air interface (90 % exhaust), as in NASA LAVA's plume figures
+                try:
+                    ax.contour(xs, zs, np.where(Si, np.nan, np.nan_to_num(Yi, nan=0.0)).T, levels=[0.9],
+                               colors=["#ffffff" if cm in ("viridis", "bone") else "#101010"], linewidths=0.8)
+                except Exception:                                 # noqa: BLE001
+                    pass
             ax.imshow(np.where(Si, 1.0, np.nan).T, origin="lower", extent=[xs[0], xs[-1], zs[0], zs[-1]],
                       cmap=matplotlib.colors.ListedColormap(["#6b5a48" if cm == "bone" else "#9aa0a8"]), aspect="equal")
             ax.set_facecolor(C_BG)
@@ -521,6 +556,7 @@ def render_hotstage(folder, out, quantity="temperature", camera="cutaway", width
                               "   (99.5th percentile, gas next to the wall)", color="#c8c8c8", fontsize=10.5, family="monospace")
         fig.text(0.012, 0.03, f"surfaces: {qlab.lower()} [{unit}]   plume: " + ("gas speed > 1.5 km/s, blue-white (volume)   " if plume == "speed"
                                                          else "exhaust glow by gas temperature, 900-3700 K   " if plume == "glow"
+                                                         else "exhaust mass fraction, purple to yellow; surface: 90 % exhaust   " if plume == "lava"
                                                          else "gas temperature (volume)   ") +
                               f"white rims: dome protection plates" + ("   (cutaway: near half see-through)" if cut else ""),
                  color="#8c8c8c", fontsize=9.5)

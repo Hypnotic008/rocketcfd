@@ -872,6 +872,9 @@ The film (`--mode hotstage`):
   temperature from violet through blue to a white core (the band glow of a soot-free methalox
   flame, an artistic map, not radiative transfer), softened and with a photographic bloom.
   Shock-heated air stays clear.
+  `--plume lava` is NASA LAVA's look: the exhaust mass fraction from purple to yellow (smooth:
+  it mixes instead of jumping like temperature), with the 90 % exhaust/air surface drawn
+  translucent. The plane panels carry the 90 % interface as a contour line in every mode.
 - **Options.** `--no-ghost` leaves the cutaway's near half out entirely. `--diagnose` prints
   what the first frame draws.
 
