@@ -34,6 +34,12 @@ def gpu_info():
 def run_info(folder):
     """dict(kind, state, detail) for a results folder."""
     j = read_json(os.path.join(folder, "loads.json")) or {}
+    if os.path.exists(os.path.join(folder, "reentry_summary.json")):
+        r = read_json(os.path.join(folder, "reentry_summary.json")) or {}
+        ph = r.get("peak_heating", {})
+        return dict(kind="Orbital entry", state="finished",
+                    detail=f"{ph.get('q_W_cm2', 0):.0f} W/cm^2 peak, tiles {ph.get('tile_T_K', 0):.0f} K",
+                    age=time.time() - os.path.getmtime(folder))
     hs = os.path.exists(os.path.join(folder, "hotstage.json")) or \
         os.path.exists(os.path.join(folder, "snapshots", "hotstage_mesh.npz"))
     if hs:
@@ -89,7 +95,11 @@ class HomePage(QtWidgets.QWidget):
              ("Booster LES (WENO5-Z)", "Movie: unsteady LES wake",
               "Super Heavy descent - one flight condition", "unsteady wake and fins, for films"),
              ("Booster glide with fins", "Glide with fins (inviscid, patches)",
-              "Super Heavy descent - one flight condition", "forces and fin loads for CatchSim")]
+              "Super Heavy descent - one flight condition", "forces and fin loads for CatchSim"),
+             ("Starship entry from orbit", "Nominal entry (65 deg, bank 50)",
+              "Starship entry from orbit - trajectory, heating, tiles", "120 km to 20 km: heating, tiles (CPU, seconds)"),
+             ("Starship re-entry CFD", "Standard (0.3 m)",
+              "Starship re-entry - belly first at high angle of attack", "Mach 8 belly-first, flaps: shock and loads")]
 
     def __init__(self):
         super().__init__()
@@ -130,7 +140,7 @@ class HomePage(QtWidgets.QWidget):
             b.setObjectName("tile")
             b.setMinimumHeight(64)
             b.clicked.connect(lambda _=False, c=case, p=preset: self.quick_start.emit(c, p))
-            grid.addWidget(b, k // 2, k % 2)
+            grid.addWidget(b, k // 3, k % 3)
         ql.addLayout(grid)
         ql.addStretch(1)
         row.addWidget(qc, 1)
@@ -186,7 +196,8 @@ class HomePage(QtWidgets.QWidget):
         self.gpu_txt.setText(t)
 
     def refresh(self):
-        folders = result_folders()[:40]
+        from .reentry_page import reentry_folders
+        folders = sorted(set(result_folders()) | set(reentry_folders()), key=lambda p: -os.path.getmtime(p))[:40]
         self._folders = folders
         if not folders:
             self.table.setRowCount(1)

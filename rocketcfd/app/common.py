@@ -29,6 +29,8 @@ QListWidget#nav::item:hover { background: %(card)s; color: %(text)s; }
 QListWidget#nav::item:selected { background: #1d3a5c; color: #ffffff; }
 QFrame#card { background: %(card)s; border: 1px solid %(line)s; border-radius: 12px; }
 QFrame#card QLabel, QFrame#card QCheckBox { background: transparent; }
+QFrame#stat { background: %(bg)s; border: 1px solid %(line)s; border-radius: 10px; }
+QFrame#stat QLabel { background: transparent; }
 QFrame#hero { border: 1px solid %(line)s; border-radius: 14px;
               background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #13263d, stop:0.55 #161d27, stop:1 #241a33); }
 QFrame#hero QLabel { background: transparent; }
@@ -159,6 +161,16 @@ def nav_icon(kind, color="#aeb8c6", size=20):
         p.drawEllipse(QtCore.QRectF(3, 3, s - 6, s - 6))
         p.drawArc(QtCore.QRectF(7, 6, 6, 6), 30 * 16, 220 * 16)
         p.drawPoint(QtCore.QPointF(s / 2, s - 6))
+    elif kind == "capsule":
+        path = QtGui.QPainterPath()
+        path.moveTo(s / 2 - 3, 3)
+        path.lineTo(s / 2 + 3, 3)
+        path.lineTo(s - 3, s - 7)
+        path.quadTo(s / 2, s, 3, s - 7)
+        path.closeSubpath()
+        p.drawPath(path)
+        p.drawLine(QtCore.QPointF(2, 3), QtCore.QPointF(5, 6))
+        p.drawLine(QtCore.QPointF(s - 2, 3), QtCore.QPointF(s - 5, 6))
     elif kind == "globe":
         p.drawEllipse(QtCore.QRectF(3, 3, s - 6, s - 6))
         p.drawEllipse(QtCore.QRectF(s / 2 - 3, 3, 6, s - 6))

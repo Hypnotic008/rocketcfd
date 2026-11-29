@@ -2,7 +2,9 @@
 Steady inviscid solution: bow shock, shock layer, wake; normal / axial force and pitching moment.
 
 Geometry: rocketcfd.vehicles.starship (approximate public dimensions), ship alone, aft end at x = 0,
-nose toward +x, the belly (windward side) facing +z.
+nose toward +x, the belly (windward side, the heat shield) facing -y; the flaps stick out
+at +/-z with their faces into the wind (StarshipParams.flap_deflection folds them, --flaps).
+The engineering model for the whole entry from orbit is rocketcfd.reentry (python -m rocketcfd.reentry).
 
   python cases/starship_reentry.py --dry-run
   python cases/starship_reentry.py --mach 8 --alt 55000 --aoa 65 --h 0.4 --out results/reentry
@@ -27,6 +29,8 @@ def main(argv=None):
     ap.add_argument("--iters", type=int, default=3000)
     ap.add_argument("--cfl-max", type=float, default=10.0)
     ap.add_argument("--tol", type=float, default=5e-4)
+    ap.add_argument("--flaps", type=float, nargs=4, default=(0.0, 0.0, 0.0, 0.0),
+                    help="flap deflections [deg]: aft +z, aft -z, forward +z, forward -z (positive folds toward the belly)")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--out", default="results/reentry")
     a = ap.parse_args(argv)
@@ -41,19 +45,19 @@ def main(argv=None):
     T, p, rho, c = atmosphere(a.alt)
     V = a.mach * c
     al = np.radians(a.aoa)
-    fs = dict(rho=rho, u=-V * np.cos(al), v=0.0, w=-V * np.sin(al), p=p)   # air from the nose and the belly (+z)
+    fs = dict(rho=rho, u=-V * np.cos(al), v=V * np.sin(al), w=0.0, p=p)    # air from the nose and the belly (-y)
     q = 0.5 * rho * V * V
     T0 = T * (1 + 0.2 * a.mach ** 2)
     print(f"alt {a.alt/1e3:.0f} km  M {a.mach}  V {V:.0f} m/s  q {q/1e3:.2f} kPa  aoa {a.aoa} deg  "
           f"(perfect-gas stagnation temperature {T0:.0f} K)")
-    S = StarshipParams(x_aft=0.0)
+    S = StarshipParams(x_aft=0.0, flap_deflection=tuple(a.flaps))
     sdf = lambda X, Y, Z: starship_sdf(X, Y, Z, S)
     L = S.length
     R = S.radius
-    lo = (-30.0, -30.0, -40.0)
-    hi = (L + 20.0, 30.0, 25.0)
-    # refined zone holding the bow shock off the belly (+z) and the near wake on the lee side (-z)
-    zones = [Zone((-4.0, -R - 5.0, -R - 7.0), (L + 4.0, R + 5.0, R + 6.0), a.h, "ship + shock layer")]
+    lo = (-30.0, -25.0, -30.0)
+    hi = (L + 20.0, 40.0, 30.0)
+    # refined zone holding the bow shock off the belly (-y), the flaps (+/-z) and the near wake (+y)
+    zones = [Zone((-4.0, -R - 6.0, -R - 5.0), (L + 4.0, R + 7.0, R + 5.0), a.h, "ship + shock layer")]
     faces = stretched_faces(lo, hi, 4 * a.h, zones, growth=a.growth)
     print(describe(faces))
     if a.dry_run:
@@ -61,13 +65,13 @@ def main(argv=None):
         print(f"{n/1e6:.2f} M cells, ~{n * 140 / 2**30:.1f} GB GPU memory")
         return None
     s = Solver(None, None, None, fs, faces=faces, sdf=sdf, cfl=0.6)
-    REF = dict(S_ref=np.pi * R * R, L_ref=L, x_ref=(0.45 * L, 0.0, 0.0))     # CN, CA: body axes; CN > 0 toward the lee
+    REF = dict(S_ref=np.pi * R * R, L_ref=L, x_ref=(0.45 * L, 0.0, 0.0))     # CN = CY > 0 toward the lee; pitch = Cn (nose up +)
     hist = []
 
     def report(sv):
         ld = sv.loads(**REF)
-        hist.append((sv.step_count, ld["CX"], ld["CZ"], ld["Cm"]))
-        print(f"      CA {-ld['CX']:+.4f}  CN {-ld['CZ']:+.4f}  Cm {ld['Cm']:+.5f}  (x_ref {REF['x_ref'][0]:.1f} m)",
+        hist.append((sv.step_count, ld["CX"], ld["CY"], ld["Cn"]))
+        print(f"      CA {-ld['CX']:+.4f}  CN {ld['CY']:+.4f}  Cm {ld['Cn']:+.5f}  (x_ref {REF['x_ref'][0]:.1f} m)",
               flush=True)
         if a.tol > 0 and len(hist) > 10:
             return settled([h_[1:] for h_ in hist], a.tol)
@@ -80,18 +84,19 @@ def main(argv=None):
     f = s.fields()
     write_vtk(f, f"{a.out}/flow.vtk")
     from rocketcfd.visual3d import surface_pressure, write_vtk_surface
-    xyz, tris, cp_s = surface_pressure(s, q, ((-2.0, -R - 5, -R - 5), (L + 1.0, R + 5, R + 5)))
+    xyz, tris, cp_s = surface_pressure(s, q, ((-2.0, -R - 5, -R - 5), (L + 1.0, R + 5, R + 5)))   # covers the flaps
     write_vtk_surface(f"{a.out}/surface_cp.vtk", xyz, tris, cp_s)
     from rocketcfd import restart
     restart.save(s, f"{a.out}/restart.npz")
-    res = dict(condition=dict(alt=a.alt, mach=a.mach, aoa=a.aoa, V=V, q=q, p=p, rho=rho, T=T),
+    res = dict(condition=dict(alt=a.alt, mach=a.mach, aoa=a.aoa, V=V, q=q, p=p, rho=rho, T=T, flaps=list(a.flaps)),
+               pitch_plane="x-y: CN = CY (toward the lee, +y), pitching moment = Cn (nose up +)",
                grid=dict(h=a.h, cells=int(np.prod(s.n)), steps=s.step_count, wall_s=time.time() - t0, solver="implicit"),
                coefficients={k: float(ld[k]) for k in ("CX", "CY", "CZ", "Cl", "Cm", "Cn", "CD", "CL")},
                reference=dict(S_ref=REF["S_ref"], L_ref=L, x_ref=list(REF["x_ref"])),
                history=hist)
     with open(f"{a.out}/loads.json", "w") as fh:
         json.dump(res, fh, indent=1, default=float)
-    print(f"=== result ===\n  CA {-ld['CX']:+.4f}  CN {-ld['CZ']:+.4f} (toward the lee side)  Cm {ld['Cm']:+.5f}  "
+    print(f"=== result ===\n  CA {-ld['CX']:+.4f}  CN {ld['CY']:+.4f} (toward the lee side)  Cm {ld['Cn']:+.5f}  "
           f"CD {ld['CD']:.4f}  CL {ld['CL']:+.4f}   (S_ref = pi R^2 = {REF['S_ref']:.1f} m^2, L_ref {L:.0f} m)")
     print(f"wrote {a.out}")
     return res

@@ -328,6 +328,8 @@ REENTRY = Case(
         Field("mach", "Mach number", "float", 8.0, "", "Flight condition", lo=1.5, hi=30, step=1),
         Field("alt", "Altitude [m]", "float", 55000.0, "", "Flight condition", lo=0, hi=90000, step=1000, decimals=0),
         Field("aoa", "Angle of attack [deg]", "float", 65.0, "", "Flight condition", lo=0, hi=90, step=5),
+        Field("flaps", "Flap deflections [deg]: aft +z, aft -z, fwd +z, fwd -z", "floats", "0 0 0 0",
+              "positive folds the flap toward the belly, away from flat", "Flight condition"),
         Field("h", "Cell size near the ship [m]", "float", 0.5, "", "Grid", lo=0.05, hi=2, step=0.05),
         Field("iters", "Max implicit iterations", "int", 3000, "", "Solver", lo=50, hi=50000, step=500),
         Field("cfl-max", "Implicit CFL", "float", 10.0, "", "Solver", lo=1, hi=100, step=5, advanced=True),
@@ -337,7 +339,35 @@ REENTRY = Case(
     dry_run=True, gpu_minutes="5-30 min")
 
 
-CASES = [SUPER_HEAVY, AERO_DB, HOT_STAGING, REENTRY, GRID_FIN, CYLINDER, TGV, PLATE]
+ORBIT_ENTRY = Case(
+    "Starship entry from orbit - trajectory, heating, tiles",
+    "-m rocketcfd.reentry",
+    "The whole entry from 120 km at orbital speed, where CFD cannot go (rarefied above ~90 km, "
+    "dissociating air below): panel aerodynamics on the ship's own surface (Newtonian <-> free "
+    "molecular), Sutton-Graves heating, radiative-equilibrium tile temperatures, 3-DOF trajectory. "
+    "Runs on the CPU in seconds.",
+    [
+        Field("v0", "Entry speed [m/s]", "float", 7600.0, "", "Entry", lo=3000, hi=12000, step=100, decimals=0),
+        Field("h0", "Entry interface [m]", "float", 120e3, "", "Entry", lo=80e3, hi=200e3, step=5e3, decimals=0),
+        Field("gamma0", "Flight-path angle [deg]", "float", -1.2, "", "Entry", lo=-30, hi=0, step=0.1, decimals=2),
+        Field("mass", "Ship mass [kg]", "float", 1.4e5, "", "Vehicle", lo=5e4, hi=5e5, step=1e4, decimals=0),
+        Field("aoa", "Angle of attack [deg]", "float", 65.0, "", "Vehicle", lo=20, hi=90, step=5),
+        Field("bank", "Bank angle [deg]", "float", 50.0, "0 = lift straight up", "Vehicle", lo=0, hi=180, step=5),
+        Field("flaps", "Flaps [deg]: aft +z, aft -z, fwd +z, fwd -z", "floats", "0 0 0 0", "", "Vehicle"),
+        Field("flap-authority", "Tabulate centre of pressure vs flaps", "bool", False, "", "Output"),
+        Field("panel-h", "Surface mesh spacing [m]", "float", 0.3, "", "Output", lo=0.1, hi=1.0, step=0.05,
+              advanced=True),
+        Field("out", "Results folder", "text", "results/reentry_orbit", "", "Output", always=True),
+    ],
+    presets={"Nominal entry (65 deg, bank 50)": {},
+             "Lift up, no bank (lofted)": {"bank": 0.0, "out": "results/reentry_orbit_liftup"},
+             "Steeper entry (-2 deg)": {"gamma0": -2.0, "out": "results/reentry_orbit_steep"},
+             "Aft flaps folded 40 deg": {"flaps": "40 40 0 0", "flap-authority": True,
+                                         "out": "results/reentry_orbit_flaps40"}},
+    gpu_minutes="CPU, under a minute")
+
+
+CASES = [SUPER_HEAVY, AERO_DB, HOT_STAGING, ORBIT_ENTRY, REENTRY, GRID_FIN, CYLINDER, TGV, PLATE]
 
 
 def command_line(case, values):

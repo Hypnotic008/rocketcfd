@@ -28,6 +28,7 @@ def main():
     from .results_page import ResultsPage
     from .hotstage_page import HotStagePage, hotstage_folders
     from .plots_page import PlotsPage
+    from .reentry_page import ReentryPage, reentry_folders
     from .anim_page import AnimPage
     from .help_page import HelpPage
 
@@ -76,8 +77,9 @@ def main():
     stack = QtWidgets.QStackedWidget()
     home, setup, run, results = HomePage(), SetupPage(), RunPage(), ResultsPage()
     hot, plots, anim, helpp = HotStagePage(), PlotsPage(results), AnimPage(), HelpPage()
+    entry = ReentryPage()
     sections = [("SIMULATE", [("Home", "home", home), ("New run", "new", setup), ("Runs", "run", run)]),
-                ("ANALYSE", [("Hot staging", "flame", hot), ("3-D results", "cube", results),
+                ("ANALYSE", [("Hot staging", "flame", hot), ("Re-entry", "capsule", entry), ("3-D results", "cube", results),
                              ("Plots", "chart", plots), ("Movies", "film", anim)]),
                 ("", [("Help", "help", helpp)])]
     pages = []
@@ -137,8 +139,13 @@ def main():
     setup.queue_requested.connect(lambda job: (run.add(job), go("Runs")))
     home.quick_start.connect(lambda case, preset: (setup.select(case, preset), go("New run")))
     hot.job_requested.connect(lambda job: (run.add(job, start=True), go("Runs")))
+    entry.job_requested.connect(lambda job: (run.add(job, start=True), go("Runs")))
 
     def open_folder(folder):
+        if folder in reentry_folders():
+            entry.load(folder)
+            go("Re-entry")
+            return
         if folder in hotstage_folders():
             hot.load(folder)
             go("Hot staging")
@@ -156,6 +163,7 @@ def main():
             p_.refresh_folders() if hasattr(p_, "refresh_folders") else p_.refresh()
         home.refresh()
         hot.refresh()
+        entry.refresh()
         if job.out and os.path.isdir(job.out) and job.status == "done":
             win.statusBar().showMessage(f"Finished: {job.title}  ->  {job.out}", 15000)
 
