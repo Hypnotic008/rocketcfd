@@ -190,6 +190,7 @@ class HomePage(QtWidgets.QWidget):
         self._folders = folders
         if not folders:
             self.table.setRowCount(1)
+            self.table.setSpan(0, 0, 1, 5)
             self.table.setItem(0, 0, QtWidgets.QTableWidgetItem("No runs yet: start one with a tile above or "
                                                                "on the New run page."))
             self._folders = [""]

@@ -13,7 +13,7 @@ def hotstage_folders():
     out = []
     if not os.path.isdir(RESULTS):
         return out
-    for root, dirs, files in os.walk(RESULTS):
+    for root, dirs, files in os.walk(RESULTS, followlinks=True):
         if root[len(RESULTS):].count(os.sep) > 2:
             dirs[:] = []
             continue
@@ -90,16 +90,20 @@ class HotStagePage(QtWidgets.QWidget):
         left = QtWidgets.QVBoxLayout()
         left.setSpacing(12)
         sc, sl = card()
-        sl.addWidget(label("Loads on each part (99.5th percentile)", "section"))
+        sl.addWidget(label("Loads on each part (99.5th percentile; kPa, K)", "section"))
         self.table = QtWidgets.QTableWidget(0, 5)
-        self.table.setHorizontalHeaderLabels(["Part", "Peak p [kPa]", "Peak T [K]", "Full thrust p", "Full thrust T"])
+        self.table.setHorizontalHeaderLabels(["Part", "p peak", "T peak", "p full", "T full"])
+        for c_, tip in enumerate(["", "highest pressure [kPa]", "highest gas temperature [K]",
+                                  "pressure at full thrust, time mean [kPa]", "gas temperature at full thrust [K]"]):
+            if tip:
+                self.table.horizontalHeaderItem(c_).setToolTip(tip)
         self.table.verticalHeader().setVisible(False)
         self.table.setEditTriggers(QtWidgets.QAbstractItemView.NoEditTriggers)
         self.table.setShowGrid(False)
         self.table.horizontalHeader().setDefaultAlignment(QtCore.Qt.AlignLeft | QtCore.Qt.AlignVCenter)
-        self.table.horizontalHeader().setSectionResizeMode(0, QtWidgets.QHeaderView.Stretch)
+        self.table.horizontalHeader().setSectionResizeMode(0, QtWidgets.QHeaderView.ResizeToContents)
         for c_ in range(1, 5):
-            self.table.horizontalHeader().setSectionResizeMode(c_, QtWidgets.QHeaderView.ResizeToContents)
+            self.table.horizontalHeader().setSectionResizeMode(c_, QtWidgets.QHeaderView.Stretch)
         sl.addWidget(self.table, 1)
         sl.addWidget(label("Gas next to the wall, not the wall's own temperature. 'Full thrust': time mean "
                            "after all six engines are at full thrust.", "hint", wrap=True))
@@ -168,6 +172,7 @@ class HotStagePage(QtWidgets.QWidget):
         else:
             self.pick.addItem("(no hot-staging runs yet)", None)
             self.table.setRowCount(1)
+            self.table.setSpan(0, 0, 1, 5)
             self.table.setItem(0, 0, QtWidgets.QTableWidgetItem("Start one on Home -> Hot staging, or New run."))
 
     def load(self, folder):
@@ -214,9 +219,11 @@ class HotStagePage(QtWidgets.QWidget):
                 if c_:
                     it.setTextAlignment(QtCore.Qt.AlignRight | QtCore.Qt.AlignVCenter)
                 self.table.setItem(r, c_, it)
+        self.table.clearSpans()
         if not summ:
             self.table.setRowCount(1)
-            self.table.setItem(0, 0, QtWidgets.QTableWidgetItem("(no report yet: 'Make report')"))
+            self.table.setSpan(0, 0, 1, 5)
+            self.table.setItem(0, 0, QtWidgets.QTableWidgetItem("No report yet: 'Make report' below."))
         # figures
         rep = os.path.join(folder, "hotstage_report")
         for key, v in self.views.items():

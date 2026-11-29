@@ -176,7 +176,7 @@ def result_folders():
     out = []
     if not os.path.isdir(RESULTS):
         return out
-    for root, dirs, files in os.walk(RESULTS):
+    for root, dirs, files in os.walk(RESULTS, followlinks=True):
         depth = root[len(RESULTS):].count(os.sep)
         if depth > 2:
             dirs[:] = []
