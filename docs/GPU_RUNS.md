@@ -99,3 +99,30 @@ The orbital-entry model itself needs no GPU and runs in seconds:
 ```bash
 python -m rocketcfd.reentry --pitch --aoa-final 50 --film
 ```
+
+## 6. Open truss versus vented ring (optional, ~5 h)
+
+The comparison the literature points to (closed versus open interstage, Bisht's IIT Hyderabad
+thesis): the V3 open truss against the earlier vented ring, same grid and engines.
+
+```bash
+python cases/hot_staging.py --ring vented --h 0.4 --ring-h 0.06 --wall-h 0.035 --vac-delay 0.02 --time 0.05 --snapshots 125 --snap-volume 2 --out results/hot_staging_vented
+```
+
+```bash
+python -m rocketcfd.hotstage compare results/hot_staging_v4 results/hot_staging_vented --labels "V3 open truss" "vented ring"
+```
+
+```bash
+python -m rocketcfd.cinematic results/hot_staging_v4 --mode hotstage --compare results/hot_staging_vented --labels "V3 open truss" "vented ring" --plume lava
+```
+
+## 7. Re-entry over the rotating Earth, to a target (CPU, seconds)
+
+```bash
+python -m rocketcfd.reentry --rotate --target -3 36 --film --out results/reentry_orbit_target
+```
+
+```bash
+python -m rocketcfd.windfilm results/sh_les --camera flyalong
+```

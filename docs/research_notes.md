@@ -20,7 +20,8 @@ for what to do next. Sources are listed at the end.
 - **Closed versus open interstage.** An IIT Hyderabad thesis (Bisht) simulates closed and open
   interstages with rhoCentralFoam. It is the closest published analogue to the V3 hot stage's open
   truss.
-  - **Idea:** a `--ring vented` versus `--ring v3` comparison run, with `hotstage compare`.
+  - **Ready to run:** `--ring vented` versus `--ring v3` (docs/GPU_RUNS.md, run 6), compared with
+    `hotstage compare` and the split-screen film.
 - **Validation data.** NASA's OVERFLOW report on underexpanded jets hitting flat plates has
   cold-plume data. Our `tests/jet_impingement.py` (0.957 of the pitot pressure) is the same kind
   of check.
