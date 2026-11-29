@@ -42,6 +42,9 @@ collapsed time step it names the cell responsible.</li>
 molecular to continuum, Sutton-Graves heating, tile temperatures, a 3-D trajectory with bank reversals;
 runs on the CPU in seconds. <i>Land at 2500 km</i> finds the bank angle for a downrange; <i>+ film</i> renders
 the tiles heating under the plasma sheath.</li>
+<li><b>Rotating Earth and a target</b>: <i>Rotating Earth, fly to 3 S 36 E</i> adds Coriolis and the air turning
+with the Earth, aims the entry at the point and steers to it with bank reversals (New run: latitude, heading,
+target). The tile map includes hot spots at the flap hinges and along the belly's edges.</li>
 <li><b>CFD at one point</b> (below ~50 km, Mach &lt; 8): the <i>Starship re-entry</i> case; <i>Ratio of specific
 heats</i> ~1.2 stands in for the dissociating shock layer at higher Mach.</li>
 </ul>
