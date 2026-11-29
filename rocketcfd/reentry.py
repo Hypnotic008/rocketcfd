@@ -221,6 +221,9 @@ class EntryConfig:
     rotate: bool = False          # Earth's rotation (Coriolis + centrifugal; the air turns with the Earth)
     lat0: float = 0.0             # entry latitude [deg]
     heading0: float = 90.0        # entry heading [deg from north, clockwise]: 90 = due east
+    lon0: float = 0.0             # entry longitude [deg]
+    target: tuple = None          # (lat, lon) [deg] to fly to: bank reversals on the heading error
+    heading_deadband: float = 10.0  # target: heading-error deadband at entry speed [deg] (to 1/4 when slow)
     gamma0: float = -1.2          # flight-path angle [deg]
     mass: float = 1.4e5           # ship at entry [kg] (V3 dry mass + landing propellant: a guess)
     aoa: float = 65.0             # belly-first angle of attack [deg]
@@ -256,6 +259,62 @@ def load_cfd_table(path, aoa, verbose=True):
               f"(blended into the panel method above)" + ("" if abs(a_near - aoa) < 1e-6 else
                                                          f"  WARNING: table angle {a_near:g} deg, flight {aoa:g} deg"))
     return {k: np.asarray(d[k], float) for k in ("mach", "CA", "CN", "Cm", "CD", "CL")}
+
+
+def bearing(lat1, lon1, lat2, lon2):
+    """Initial great-circle bearing [rad from north, clockwise] from point 1 to point 2 [rad]."""
+    dl = lon2 - lon1
+    return np.arctan2(np.sin(dl) * np.cos(lat2), np.cos(lat1) * np.sin(lat2) - np.sin(lat1) * np.cos(lat2) * np.cos(dl))
+
+
+def distance(lat1, lon1, lat2, lon2):
+    """Great-circle distance [m] between two points [rad]."""
+    c = np.sin(lat1) * np.sin(lat2) + np.cos(lat1) * np.cos(lat2) * np.cos(lon2 - lon1)
+    return R_E * np.arccos(np.clip(c, -1.0, 1.0))
+
+
+def range_to_go(res, target, k=-1):
+    """(along, cross) [km] from point k of the flight to the target (lat, lon deg), relative to the
+    heading there: along > 0 short of it (still ahead), < 0 past it; cross > 0 to the right."""
+    la, lo = np.radians(res["lat"][k]), np.radians(res["lon"][k])
+    tla, tlo = np.radians(target[0]), np.radians(target[1])
+    d = distance(la, lo, tla, tlo) / 1e3
+    e = bearing(la, lo, tla, tlo) - np.radians(res["psi"][k])
+    return float(d * np.cos(e)), float(d * np.sin(e))
+
+
+def target_point(cfg: EntryConfig, target, lo=0.0, hi=120.0, tol_km=5.0, verbose=True):
+    """Fly to a point (lat, lon deg): bank reversals on the heading error steer toward it, the
+    bank magnitude (bisection, as in target_range) zeroes the range to go at the end.
+    Returns (bank_deg, result, miss_km)."""
+    import dataclasses
+    cfg = dataclasses.replace(cfg, target=tuple(target))
+
+    def go(b):
+        r = fly(dataclasses.replace(cfg, bank=b), verbose=False)
+        return range_to_go(r, target)[0], r
+    g_lo, res_lo = go(lo)
+    g_hi, res_hi = go(hi)
+    if not (g_lo <= 0.0 <= g_hi):
+        b, res, g = (lo, res_lo, g_lo) if g_lo > 0 else (hi, res_hi, g_hi)
+        if verbose:
+            print(f"target out of reach (range to go {g_lo:.0f} km at bank {lo:.0f}, {g_hi:.0f} km at {hi:.0f}): "
+                  f"using bank {b:.0f} deg")
+        return b, res, abs(g)
+    for _ in range(30):
+        mid = 0.5 * (lo + hi)
+        g, res = go(mid)
+        if verbose:
+            print(f"  bank {mid:6.2f} deg -> range to go {g:7.1f} km")
+        if abs(g) < tol_km:
+            break
+        if g < 0:
+            lo = mid
+        else:
+            hi = mid
+    la, lo_ = np.radians(res["lat"][-1]), np.radians(res["lon"][-1])
+    miss = distance(la, lo_, *np.radians(target)) / 1e3
+    return mid, res, miss
 
 
 def target_range(cfg: EntryConfig, range_km, lo=0.0, hi=120.0, tol_km=5.0, verbose=True):
@@ -421,22 +480,35 @@ def fly(cfg: EntryConfig, aero_mach=(30.0, 20.0, 15.0, 10.0, 7.0, 5.0, 3.0), ver
     NRM = np.cross(P0, np.sin(ps0) * E0 + np.cos(ps0) * N0)   # normal of the entry's great circle
     ALONG = np.cross(NRM, P0)
 
+    lo0 = np.radians(cfg.lon0)
+
     def track(lon_, lat_):
+        lon_ = lon_ - lo0
         u_ = np.array([np.cos(lat_) * np.cos(lon_), np.cos(lat_) * np.sin(lon_), np.sin(lat_)])
         return R_E * np.arctan2(u_ @ ALONG, u_ @ P0), R_E * np.arcsin(np.clip(u_ @ NRM, -1, 1))
 
-    y = np.array([cfg.h0, 0.0, la0, cfg.v0, np.radians(cfg.gamma0), ps0]
+    y = np.array([cfg.h0, lo0, la0, cfg.v0, np.radians(cfg.gamma0), ps0]
                  + ([np.radians(cfg.aoa), 0.0] if PT is not None else []))
     t = 0.0
     sign = 1.0
+    if cfg.target is not None:                          # first bank turns toward the target
+        sign = -1.0 if (y[5] - bearing(y[2], y[1], *np.radians(cfg.target)) + np.pi) % (2 * np.pi) - np.pi > 0 else 1.0
     n_rev = 0
-    out = {k: [] for k in ("t", "h", "V", "gamma", "s", "cross", "bank", "M", "q", "Kn", "Re", "CD", "CL", "nload",
+    out = {k: [] for k in ("t", "h", "V", "gamma", "s", "cross", "lat", "lon", "psi", "bank", "M", "q", "Kn", "Re", "CD", "CL", "nload",
                            "q_stag", "T_stag", "regime", "alpha", "alpha_cmd", "flap_aft", "flap_fwd")}
     while y[0] > cfg.h_end and t < 4000.0:
         h, V = y[0], y[3]
         down, cross = track(y[1], y[2])
         # bank reversal: when the crossrange is past the deadband on the side the bank is driving it
-        if cfg.reversals and cfg.bank and h > cfg.bank_end_h:
+        if cfg.reversals and cfg.bank and h > cfg.bank_end_h and cfg.target is not None:
+            # flying to a point: reverse when the heading error to the target leaves the deadband on
+            # the side the bank is turning it (sigma > 0 turns clockwise, the error grows)
+            dpsi = (y[5] - bearing(y[2], y[1], *np.radians(cfg.target)) + np.pi) % (2 * np.pi) - np.pi
+            db = np.radians(cfg.heading_deadband) * (0.2 + 0.8 * min(V / cfg.v0, 1.0) ** 2)
+            if (sign > 0 and dpsi > db) or (sign < 0 and dpsi < -db):
+                sign = -sign
+                n_rev += 1
+        elif cfg.reversals and cfg.bank and h > cfg.bank_end_h:
             db = cfg.deadband_km * 1e3 * (0.25 + 0.75 * min(V / cfg.v0, 1.0))
             if (sign > 0 and cross < -db) or (sign < 0 and cross > db):
                 sign = -sign
@@ -458,6 +530,7 @@ def fly(cfg: EntryConfig, aero_mach=(30.0, 20.0, 15.0, 10.0, 7.0, 5.0, 3.0), ver
         regime = "free molecular" if Kn > 10 else ("transitional" if Kn > 1e-3 else
                                                     ("continuum, real gas" if M > 6 else "continuum"))
         for k, v_ in (("t", t), ("h", h), ("V", V), ("gamma", np.degrees(y[4])), ("s", down), ("cross", cross),
+                      ("lat", np.degrees(y[2])), ("lon", np.degrees(y[1])), ("psi", np.degrees(y[5])),
                       ("bank", np.degrees(sig)), ("M", M), ("q", qd), ("Kn", Kn), ("Re", Re), ("CD", c["CD"]),
                       ("CL", c["CL"]), ("nload", np.hypot(st["D"], st["L"]) / (cfg.mass * G0)), ("q_stag", q_s),
                       ("T_stag", T_w), ("regime", regime),
@@ -484,6 +557,8 @@ def fly(cfg: EntryConfig, aero_mach=(30.0, 20.0, 15.0, 10.0, 7.0, 5.0, 3.0), ver
         y = y + 0.5 * dt * (dy + dy2)
         t += dt
     res = {k: (np.array(v) if k != "regime" else v) for k, v in out.items()}
+    if cfg.target is not None:
+        res["target_track"] = tuple(float(v) for v in track(*np.radians([cfg.target[1], cfg.target[0]])))
     res.update(flaps=flaps, panels=pan, S_ref=S_ref, cfg=asdict(cfg), x_cp=x_cp, reversals=n_rev,
                x_cg=(PT["x_cg"] if PT is not None else None))
     return res
@@ -552,9 +627,12 @@ def report(res, out):
     flips = np.flatnonzero(np.diff(np.sign(res["bank"])) != 0)
     flips = flips[(np.abs(res["bank"][flips]) > 0) & (np.abs(res["bank"][flips + 1]) > 0)]
     ax.plot(res["s"][flips] / 1e3, res["cross"][flips] / 1e3, "o", color=CAT[1], ms=5, label="bank reversal")
+    if res.get("target_track"):
+        ax.plot(res["target_track"][0] / 1e3, res["target_track"][1] / 1e3, "x", color=CAT[3], ms=9, mew=2,
+                label="target")
     ax.set_title("Ground track: crossrange [km]")
     ax.set_xlabel("downrange [km]")
-    if len(flips):
+    if len(flips) or res.get("target_track"):
         ax.legend(loc="best", fontsize=8)
     ax = axs[1, 3]
     ax.plot(t, res["bank"], color=CAT[2], lw=2)
@@ -592,6 +670,12 @@ def report(res, out):
                 bank_reversals=int(res.get("reversals", 0)), duration_s=float(t[-1]),
                 heat_load_MJ_m2=float(np.trapezoid(res["q_stag"], t) / 1e6),
                 flaps_deg=list(res["flaps"]), x_cp_m=float(res["x_cp"]), ballistic_coefficient=float(res["cfg"]["mass"] / (np.mean(res["CD"][-20:]) * res["S_ref"])))
+    summ.update(end_lat_deg=float(res["lat"][-1]), end_lon_deg=float(res["lon"][-1]),
+                earth_rotation=bool(res["cfg"].get("rotate")))
+    tg = res["cfg"].get("target")
+    if tg:
+        summ.update(target_deg=list(tg), miss_km=float(distance(*np.radians([res["lat"][-1], res["lon"][-1]]),
+                                                                    *np.radians(tg)) / 1e3))
     with open(os.path.join(out, "reentry_summary.json"), "w") as fh:
         json.dump(summ, fh, indent=1)
     np.savez_compressed(os.path.join(out, "reentry_history.npz"),
@@ -788,11 +872,18 @@ def main(argv=None):
     ap.add_argument("--v-inertial", type=float, default=None,
                     help="entry speed in the inertial frame [m/s]: sets --v0 from the Earth's rotation")
     ap.add_argument("--lat0", type=float, default=d.lat0, help="entry latitude [deg]")
-    ap.add_argument("--heading0", type=float, default=d.heading0, help="entry heading [deg from north]: 90 = east")
+    ap.add_argument("--heading0", type=float, default=None,
+                    help="entry heading [deg from north]: 90 = east (default; with --target, aimed at the target)")
+    ap.add_argument("--lon0", type=float, default=d.lon0, help="entry longitude [deg]")
+    ap.add_argument("--target", type=float, nargs=2, default=None, metavar=("LAT", "LON"),
+                    help="fly to this point [deg]: heading-error bank reversals, bank magnitude found (replaces --bank)")
     ap.add_argument("--film", action="store_true", help="also make reentry_film.mp4 (a minute or two)")
     ap.add_argument("--film-seconds", type=float, default=24.0)
     ap.add_argument("--out", default="results/reentry_orbit")
     a = ap.parse_args(argv)
+    if a.heading0 is None:
+        a.heading0 = d.heading0 if not a.target else float(np.degrees(bearing(
+            np.radians(a.lat0), np.radians(a.lon0), *np.radians(a.target))) % 360.0)
     if a.rotate and a.v0 is None and not a.v_inertial:
         a.v_inertial = 7820.0
     if a.v_inertial:
@@ -800,10 +891,19 @@ def main(argv=None):
         print(f"entry speed relative to the air {a.v0:.0f} m/s (inertial {a.v_inertial:.0f} m/s)")
     if a.v0 is None:
         a.v0 = d.v0
-    cfg = EntryConfig(h0=a.h0, v0=a.v0, rotate=a.rotate, lat0=a.lat0, heading0=a.heading0, gamma0=a.gamma0, mass=a.mass, aoa=a.aoa, bank=a.bank,
+    cfg = EntryConfig(h0=a.h0, v0=a.v0, rotate=a.rotate, lat0=a.lat0, heading0=a.heading0, lon0=a.lon0, gamma0=a.gamma0, mass=a.mass, aoa=a.aoa, bank=a.bank,
                       flaps=tuple(a.flaps) if a.flaps else None, dt=a.dt, panel_h=a.panel_h,
                       cfd_table=a.cfd_table, pitch=a.pitch, aoa_final=a.aoa_final)
-    if a.target_range:
+    if a.target:
+        import dataclasses
+        b, _, miss = target_point(cfg, a.target)
+        cfg = dataclasses.replace(cfg, bank=b, target=tuple(a.target))
+        print(f"bank {b:.1f} deg flies to {a.target[0]:.2f}, {a.target[1]:.2f}: ends {miss:.1f} km from it "
+              f"(at {cfg.h_end / 1e3:.0f} km altitude)")
+        if miss > 25.0:
+            print("  the target is outside the crossrange this entry can steer: aim the entry at it "
+                  "(leave out --heading0) or start closer")
+    elif a.target_range:
         import dataclasses
         b, _ = target_range(cfg, a.target_range)
         cfg = dataclasses.replace(cfg, bank=b)

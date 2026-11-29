@@ -1049,6 +1049,7 @@ How far to trust it:
 python -m rocketcfd.reentry                                   # nominal entry
 python -m rocketcfd.reentry --bank 0 --out results/reentry_orbit_liftup
 python -m rocketcfd.reentry --rotate --lat0 26 --heading0 120 --out results/reentry_orbit_rotating
+python -m rocketcfd.reentry --rotate --target -3 36 --out results/reentry_orbit_target
 python -m rocketcfd.reentry --flaps 40 40 0 0 --flap-authority --out results/reentry_orbit_flaps40
 python -m rocketcfd.reentry --film                            # + reentry_film.mp4 (~20 min on a laptop)
 ```
@@ -1122,7 +1123,10 @@ python -m rocketcfd.reentry --cfd-table results/reentry_table/reentry_aero.csv -
      meets the air ~0.45 km/s slower than its orbital speed, so it heats ~35 % less and flies
      ~1000 km further; with lift up, Coriolis drifts it ~80 km to the right in the north.
 
-   Still to do: a target point instead of a range.
+   - `--target LAT LON` flies to a point: the entry is aimed at it, bank reversals keep the
+     heading error inside a deadband (10° at entry speed, narrowing as the ship slows), and the
+     bank magnitude closes the range. Over the rotating Earth from the equator to 3° S 36° E,
+     about 4000 km, it ends 2 km from the target at 20 km altitude.
 4. **Tile heating by area.** Combine the windward heating map with the flap hinge and leeward
    hot spots (flight footage shows these).
 5. **Films from the CFD.** The plasma sheath in the film is drawn from the heat flux. Next, take

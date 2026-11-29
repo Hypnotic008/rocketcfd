@@ -371,6 +371,9 @@ ORBIT_ENTRY = Case(
         Field("target-range", "Target downrange [km] (finds the bank)", "float", 0.0,
               "0: fly the bank angle above. Otherwise the bank that lands the entry this far downrange.", "Vehicle",
               lo=0, hi=20000, step=100, decimals=0),
+        Field("target", "Fly to a point: latitude longitude [deg]", "floats", "", 
+              "Empty: no target. Otherwise heading-error bank reversals steer to it and the bank closes the "
+              "range; the entry is aimed at it unless the heading is changed.", "Vehicle"),
         Field("cfd-table", "CFD aero table (reentry_aero.csv)", "text", "",
               "From cases/reentry_aero_table.py: CFD coefficients below its top Mach.", "Vehicle", advanced=True),
         Field("flap-authority", "Tabulate centre of pressure vs flaps", "bool", False, "", "Output"),

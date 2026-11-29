@@ -83,6 +83,15 @@ def main(verbose=True):
     ok &= c0 < 1.0 and -300 < c1 < -10
     if verbose:
         print(f"great circle held to {c0:.2f} km from 26 N heading 120; rotating Earth: Coriolis drift {c1:.0f} km (right)")
+    # flying to a point 4000 km away over the rotating Earth: heading-error bank reversals steer,
+    # the bank magnitude closes the range
+    tg = (-3.0, 36.0)
+    aim = float(np.degrees(R.bearing(0.0, 0.0, *np.radians(tg))))
+    _, _, miss = R.target_point(R.EntryConfig(rotate=True, heading0=aim, v0=R.entry_speed(7820.0, 0.0, aim),
+                                              panel_h=0.4), tg, verbose=False)
+    ok &= miss < 10.0
+    if verbose:
+        print(f"target point 4000 km downrange, rotating Earth: ends {miss:.1f} km from it")
     return bool(ok), (e1, e2, e3, hk, Tk)
 
 

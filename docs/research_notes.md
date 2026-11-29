@@ -57,10 +57,10 @@ launch-abort work:
     γ 1.35;
   - 3-D trajectory with bank reversals and range targeting;
   - pitch dynamics with PID flap control (`--pitch`), flown in the film;
-  - Earth's rotation (`--rotate`, Coriolis and centrifugal terms; entry latitude and heading).
+  - Earth's rotation (`--rotate`, Coriolis and centrifugal terms; entry latitude and heading);
+  - a target point (`--target LAT LON`): heading-error bank reversals, Shuttle-style.
 - **Next:**
   - fill the CFD aero table on the GPU;
-  - a target point instead of a range.
 
 ## Ideas for new videos
 
