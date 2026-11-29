@@ -355,6 +355,7 @@ ORBIT_ENTRY = Case(
         Field("bank", "Bank angle [deg]", "float", 50.0, "0 = lift straight up", "Vehicle", lo=0, hi=180, step=5),
         Field("flaps", "Flaps [deg]: aft +z, aft -z, fwd +z, fwd -z", "floats", "0 0 0 0", "", "Vehicle"),
         Field("flap-authority", "Tabulate centre of pressure vs flaps", "bool", False, "", "Output"),
+        Field("film", "Make the film (tiles heating, plasma sheath; ~20 min)", "bool", False, "", "Output"),
         Field("panel-h", "Surface mesh spacing [m]", "float", 0.3, "", "Output", lo=0.1, hi=1.0, step=0.05,
               advanced=True),
         Field("out", "Results folder", "text", "results/reentry_orbit", "", "Output", always=True),
