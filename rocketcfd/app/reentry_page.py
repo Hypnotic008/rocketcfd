@@ -93,7 +93,8 @@ class ReentryPage(QtWidgets.QWidget):
                 ("Steeper (-2 deg)", ["--gamma0", "-2"], "results/reentry_orbit_steep", False),
                 ("Flap authority table", ["--flap-authority"], "results/reentry_orbit", False),
                 ("Nominal entry + film", ["--film"], "results/reentry_orbit", False),
-                ("Land at 2500 km", ["--target-range", "2500"], "results/reentry_orbit_2500km", False)]
+                ("Land at 2500 km", ["--target-range", "2500"], "results/reentry_orbit_2500km", False),
+                ("Flaps fly the pitch (65 to 50 deg)", ["--pitch", "--aoa-final", "50"], "results/reentry_orbit_pitch", False)]
         for k, (name, args, out, primary) in enumerate(runs):
             b = QtWidgets.QPushButton(name)
             if primary:
@@ -140,7 +141,8 @@ class ReentryPage(QtWidgets.QWidget):
         fc, fl = card()
         self.tabs = QtWidgets.QTabWidget()
         self.views = {}
-        for key, title in (("reentry_trajectory.png", "Trajectory and heating"), ("reentry_tiles.png", "Tile temperatures")):
+        for key, title in (("reentry_trajectory.png", "Trajectory and heating"), ("reentry_tiles.png", "Tile temperatures"),
+                           ("reentry_pitch.png", "Pitch control")):
             v = ImageView()
             self.views[key] = v
             self.tabs.addTab(v, title)
