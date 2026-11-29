@@ -136,6 +136,12 @@ guessed aero coefficients in CatchSim (`quatsim/aero.py`).
   - `--target-range` finds the bank for a downrange.
   - `--cfd-table` brings in CFD coefficients from `cases/reentry_aero_table.py`.
   - The CFD case takes `--gamma`, checked against density-ratio scaling at Mach 15 (-6 %).
+  - `--rotate`: Earth's rotation (Coriolis, centrifugal, the air turning with the Earth), with
+    an entry latitude and heading. It also fixed an older heading-equation bug that only showed
+    off the equator.
+  - `--target LAT LON`: flies to a point with heading-error bank reversals; 2 km miss over 4000 km.
+  - Tile hot spots: flap-hinge gap heating, belly-edge crossflow, leeward reattachment.
+  - The film has a ground-track inset with the target and the bank.
 * **CatchSim** (the catch video): a hot-staging prologue with a Starship model (its engines inside
   the aft skirt), bow-shock and vapor cones from the trajectory's Mach number, and a new HUD.
   `viz3d/tools/hotstage_export.py` drives the hot-stage glow from a rocketcfd run.
