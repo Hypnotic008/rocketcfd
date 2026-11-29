@@ -1066,6 +1066,9 @@ class Solver:
             kind &= ~8
         args = [w["W"], w["S"], w["ix"], w["iy"], w["iz"], self._active_flux, self.gamma, float(order), kind, w["blk"],
                 self._vp]
+        if self.two_species and (tiles is not None or not self.split_residual):
+            raise RuntimeError("the two-species gas runs on the split residual kernels only (no active-tile "
+                               "updates, ROCKETCFD_FUSED_RESIDUAL unset)")
         if tiles is None and self.split_residual:
             # one direction at a time: face fluxes into a scratch array, then R (+)= their
             # difference (kernels.FACE_KERNELS / DIV_KERNELS). The scratch can be shared by
@@ -1411,6 +1414,8 @@ class Solver:
 
     def _run_implicit(self, nsteps, chunk, first_order_steps, report, snapshot, cfl_max, cfl_start,
                       cfl_ramp, sweeps):
+        if self.two_species:
+            raise RuntimeError("the two-species gas is explicit only (the implicit operator assumes one gamma)")
         done = 0
         t0 = time.time()
         self._tiles_on = False
