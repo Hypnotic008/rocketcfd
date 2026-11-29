@@ -901,6 +901,9 @@ diameters away, using the hot-staging engine options (no exhaust cell at the noz
 scaled for the rated mass flow). The pressure at the wall centre is 0.957 of the jet's pitot
 pressure; measurements for this case are 0.9-1.0 (Lamont & Hunt 1980). This is what sets the
 pressure on the protection plates: the sea-level Raptors sit ~1.2 exit diameters above the dome.
+With the two-species gas (`--two-species 1.2 368`, the jet in the exhaust's γ and gas constant
+and the surroundings air) the ratio is 0.944, still inside the measured band. The pitot pressure
+there follows the jet gas's own γ.
 
 **Long runs.**
 
