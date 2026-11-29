@@ -142,6 +142,7 @@ def render_wind(folder, out, width=1920, height=1080, fps=30, tween=4, still_fra
         import imageio.v2 as imageio
         writer = imageio.get_writer(out, fps=fps, codec="libx264", quality=None, bitrate=None, macro_block_size=8,
                                     ffmpeg_params=["-crf", "18", "-preset", "medium", "-pix_fmt", "yuv420p"])
+    steel = None
     lam = 0.09 * L                                          # dash spacing
     dash_speed = dash_speed or 0.55 * L                     # dashes per second of film, in metres
     for fi, (i, fr) in enumerate(frames):
@@ -207,8 +208,14 @@ def render_wind(folder, out, width=1920, height=1080, fps=30, tween=4, still_fra
                 pl.add_mesh(vort, scalars="om", cmap="inferno", clim=[0.2 * omc, 1.2 * omc], opacity=0.8,
                             smooth_shading=True, specular=0.4, specular_power=20, show_scalar_bar=False,
                             ambient=0.35, render=False)
-        for m_ in [body] + list(fins):
-            pl.add_mesh(m_, color="#c4c8ce", smooth_shading=True, specular=0.7, specular_power=40, diffuse=0.75,
+        if steel is None:
+            from .cinematic import steel_texture, with_steel_uv
+            tex, _ = steel_texture(length=L)
+            steel = (with_steel_uv(body, bb[0], L), tex)
+        pl.add_mesh(steel[0], texture=steel[1], smooth_shading=True, specular=0.7, specular_power=40, diffuse=0.8,
+                    ambient=0.15, render=False)
+        for m_ in list(fins):
+            pl.add_mesh(m_, color="#b9bec6", smooth_shading=True, specular=0.6, specular_power=40, diffuse=0.75,
                         ambient=0.12, render=False)
         # camera: three-quarter view from below the windward side, dollying along the body
         k = fi / max(len(frames) - 1, 1) if still_frame is None else 0.45

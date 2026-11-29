@@ -1442,3 +1442,36 @@ def render_flow(folder, out, width=1920, height=1080, fps=30, q=None, title=None
 
 if __name__ == "__main__":
     main()
+
+
+def steel_texture(length=72.3, ring=1.8, size=(1024, 2048), seed=3):
+    """A stainless-steel skin for the films: brushed sheen, weld rings every `ring` metres and
+    staggered vertical seams, darker toward the engines. Returns (pyvista Texture, length)."""
+    rng = np.random.default_rng(seed)
+    h, w = size                                     # rows along the body (v), columns around (u)
+    v = np.linspace(0, 1, h)[:, None]
+    img = np.ones((h, w)) * (0.86 - 0.08 * np.clip(0.15 - v, 0, 1) / 0.15)
+    sheen = 0.035 * np.sin(np.arange(w) / 37.0) + 0.03 * np.sin(np.arange(w) / 11.3) + rng.normal(0, 0.012, w)
+    img = img + sheen[None, :]
+    rows = int(round(length / ring))
+    for r in range(rows):
+        y = int(r / rows * h)
+        img[y:y + 2] -= 0.06
+        img[y + 2:y + 3] += 0.03
+        off = (r % 2) * w // 12
+        for k in range(6):
+            x = (off + k * w // 6) % w
+            img[y:y + max(h // rows, 1), x:x + 2] -= 0.035
+    img = np.clip(img, 0, 1)
+    rgb = np.stack([img * 0.98, img * 0.97, img * 0.95], -1)       # a faintly warm stainless
+    return pv.Texture((rgb * 255).astype(np.uint8)), length
+
+
+def with_steel_uv(mesh, x0, length):
+    """Cylindrical texture coordinates (around the axis, along x) on a booster-like mesh."""
+    P = np.asarray(mesh.points)
+    u = (np.arctan2(P[:, 2], P[:, 1]) + np.pi) / (2 * np.pi)
+    v = np.clip((P[:, 0] - x0) / length, 0, 1)
+    m = mesh.copy()
+    m.active_texture_coordinates = np.stack([u, v], -1).astype(np.float32)
+    return m
