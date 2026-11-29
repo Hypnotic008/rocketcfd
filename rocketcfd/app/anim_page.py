@@ -12,6 +12,7 @@ from .common import ROOT, RESULTS, hint, mpl_canvas, new_process, open_path, pyt
 
 MOVIES = [
     ("The air around the booster: clean film, streaks only (needs 3-D snapshots)", "-m rocketcfd.windfilm", []),
+    ("Where the flow is unsteady: pressure-fluctuation volume (PNG, LES runs)", "-m rocketcfd.windfilm", ["--unsteady"]),
     ("Flow over the booster and through the fins (3-D model + tracer streaks, needs 3-D snapshots)", "-m rocketcfd.cinematic", ["--mode", "flow"]),
     ("Flow surfaces + oil-flow lines on the hull, no streaks (needs 3-D snapshots)", "-m rocketcfd.cinematic", ["--mode", "flow", "--no-streaks", "--oil-flow"]),
     ("Flow through the grid fins, close-up (needs 3-D snapshots)", "-m rocketcfd.cinematic", ["--mode", "flow", "--camera", "fins"]),
@@ -275,6 +276,10 @@ class AnimPage(QtWidgets.QWidget):
             if "--width" not in extra:
                 args += ["--width", w, "--height", h]
             args += ["--frames", str(self.frames.value()), "--fps", str(self.mfps.value())]
+            if self.mtitle.text().strip():
+                args += ["--title", self.mtitle.text().strip()]
+        elif mod.endswith("windfilm"):
+            args += ["--width", w, "--height", h]
             if self.mtitle.text().strip():
                 args += ["--title", self.mtitle.text().strip()]
         else:
