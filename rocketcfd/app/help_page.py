@@ -21,6 +21,38 @@ database curves. <b>Save plot</b> writes PNG, SVG or PDF.</li>
 orbits and time evolutions, schlieren, slice sweeps. Finished movies play in the built-in player.</li>
 </ol>
 
+<h2>Hot staging</h2>
+<ul>
+<li><b>Gas</b>: by default the exhaust is its own gas (Raptor's gamma and gas constant), mixed with the air by
+its mass fraction; the gas temperature is then simply p / (rho R). <i>Exhaust as air</i> (advanced) gives the
+old single-gas model.</li>
+<li><b>Hot staging page</b>: per-part pressure and gas temperature, the report, and films:
+<i>LAVA-style</i> (exhaust mass fraction with its 90 % surface), <i>exhaust paths</i> (streamlines from the
+nozzle exits), <i>whole stack</i>, <i>glowing plume</i>, schlieren panels; <i>Compare</i> renders two runs side
+by side.</li>
+<li><b>Separation</b>: <tt>cases/hot_staging_separation.py</tt> runs a ladder of frozen gaps and integrates the
+stages apart with the forces they feel; the Separation tab shows the result for a gap run.</li>
+<li><b>Long runs</b>: checkpoints every 30 min; continue with <i>Resume run</i>. If the log warns of a
+collapsed time step it names the cell responsible.</li>
+</ul>
+
+<h2>Re-entry</h2>
+<ul>
+<li><b>From orbit</b> (Re-entry page): an engineering model, panel aerodynamics on the ship's surface from free
+molecular to continuum, Sutton-Graves heating, tile temperatures, a 3-D trajectory with bank reversals;
+runs on the CPU in seconds. <i>Land at 2500 km</i> finds the bank angle for a downrange; <i>+ film</i> renders
+the tiles heating under the plasma sheath.</li>
+<li><b>CFD at one point</b> (below ~50 km, Mach &lt; 8): the <i>Starship re-entry</i> case; <i>Ratio of specific
+heats</i> ~1.2 stands in for the dissociating shock layer at higher Mach.</li>
+</ul>
+
+<h2>Booster films</h2>
+<ul>
+<li><b>The air around the booster</b> (Movies): only the air, streamlines running along the hull, bright where
+the booster turns or slows it. <b>Where the flow is unsteady</b>: the pressure-fluctuation volume of an LES
+run.</li>
+</ul>
+
 <h2>Which solver settings?</h2>
 <table border=1 cellpadding=5 cellspacing=0>
 <tr><th>Goal</th><th>Settings</th></tr>
