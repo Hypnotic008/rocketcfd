@@ -75,6 +75,19 @@ guessed aero coefficients in CatchSim (`quatsim/aero.py`).
   In a coarse hot-staging test the gas next to the inner protection plates now reads ~3400 K,
   just under the 3600 K chamber temperature. The single-gas model gave 4400-6000 K there. A run
   resumed from before this change keeps its single gas.
+* **Hot-staging separation, quasi-steady** (`cases/hot_staging_separation.py`). A ladder of
+  frozen gaps, each started from the previous gap's flow with the new `--init-from`. Restarts now
+  interpolate the exhaust tracer and the gas, and carry the time.
+  - The mean axial forces on the ship and the booster at each gap drive a 1-DOF separation: gap
+    and relative speed against time.
+  - The full separation takes ~1-2 s, too long to resolve in one run, so this follows the DLR
+    hot-staging studies before their coupled runs.
+  - Masses, thrusts and the booster's engines still firing are options. The defaults are
+    assumptions.
+
+  ```bash
+  python cases/hot_staging_separation.py --gaps 0 1 2 4 8 --first-time 0.03 --segment 0.015 --out results/separation -- --h 0.4 --ring-h 0.06 --wall-h 0.035 --vac-delay 0.0
+  ```
 * **Engine jets: the root cause of the runaway cells.**
   - **What went wrong:** the time step was set from the fluid cells only. The jet cells are solid
     cells holding the exhaust state, so for the first steps after a jet lit, the step came from

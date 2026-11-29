@@ -70,7 +70,11 @@ def riemann2(qL: vec5, qR: vec5, d: int, gL: float, gR: float, hlle: int):
     wt = 1.0 / (sL + sR)
     HL = gL / (gL - 1.0) * pL / rL + 0.5 * (qL[1] * qL[1] + qL[2] * qL[2] + qL[3] * qL[3])
     HR = gR / (gR - 1.0) * pR / rR + 0.5 * (qR[1] * qR[1] + qR[2] * qR[2] + qR[3] * qR[3])
-    g = (sL * gL + sR * gR) * wt                         # Roe-averaged gamma
+    # Roe-averaged gamma; the exact one for a single gas (the rounded average moved converged
+    # stagnation pressures by ~1 %)
+    g = gL
+    if gL != gR:
+        g = (sL * gL + sR * gR) * wt
     ux = (sL * qL[1] + sR * qR[1]) * wt
     uy = (sL * qL[2] + sR * qR[2]) * wt
     uz = (sL * qL[3] + sR * qR[3]) * wt
