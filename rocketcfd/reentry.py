@@ -986,6 +986,7 @@ def film(res, path, seconds=24.0, fps=30, width=1920, height=1080, progress=None
         ax.plot(res["s"][:k + 1] / 1e3, res["h"][:k + 1] / 1e3, color="#ffb27a", lw=1.8)
         ax.plot([res["s"][k] / 1e3], [h_], "o", color="white", ms=4)
         ax.set_xlabel("downrange [km]", color="#9c9c9c", fontsize=8)
+        ax.grid(True, color="#262a31", lw=0.6)
         ax.set_ylabel("altitude [km]", color="#9c9c9c", fontsize=8)
         ax.tick_params(colors="#9c9c9c", labelsize=7)
         for s_ in ax.spines.values():
@@ -1002,6 +1003,7 @@ def film(res, path, seconds=24.0, fps=30, width=1920, height=1080, progress=None
             gx.set_ylabel("latitude [deg]", color="#9c9c9c", fontsize=8)
             gx.tick_params(colors="#9c9c9c", labelsize=7)
             gx.set_title(f"ground track    bank {res['bank'][k]:+4.0f}°", color="#c8c8c8", fontsize=9, loc="left")
+            gx.grid(True, color="#262a31", lw=0.6)
             for s_ in gx.spines.values():
                 s_.set_color("#30343a")
         cax = fig.add_axes([0.955, 0.4, 0.01, 0.4])
