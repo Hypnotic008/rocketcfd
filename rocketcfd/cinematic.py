@@ -389,9 +389,10 @@ def main(argv=None):
     ap.add_argument("--quantity", choices=["temperature", "pressure"], default="temperature",
                     help="hotstage: surface colouring")
     ap.add_argument("--no-volume", action="store_true", help="hotstage: no plume volume rendering (faster)")
-    ap.add_argument("--plume", choices=["speed", "temperature"], default="speed",
+    ap.add_argument("--plume", choices=["speed", "temperature", "glow"], default="speed",
                     help="hotstage: what the plume volume shows: gas speed (the jets from the nozzle exits, "
-                         "default) or gas temperature (hottest where the gas stopped: dome, aft cavity)")
+                         "default), gas temperature (hottest where the gas stopped: dome, aft cavity) or glow "
+                         "(the exhaust glowing by temperature, with bloom: the film look)")
     ap.add_argument("--no-ghost", action="store_true",
                     help="hotstage cutaway: leave the near half out instead of drawing it see-through")
     ap.add_argument("--diagnose", action="store_true",
@@ -439,6 +440,7 @@ def main(argv=None):
         ext = "png" if a.still_frame is not None else "mp4"
         out = a.out or os.path.join(a.folder, f"hotstage_{a.quantity}_{a.camera}" +
                                     ("_schlieren" if a.panels == "schlieren" else "") +
+                                    (f"_{a.plume}" if a.plume != "speed" else "") +
                                     (f"_f{a.still_frame}" if a.still_frame is not None else "") + f".{ext}")
         render_hotstage(a.folder, out, a.quantity, a.camera, a.width, a.height, a.fps, tween=max(a.tween, 1),
                         start=a.start, still_frame=a.still_frame, title=a.title, volume=not a.no_volume, plane=a.plane, panels=a.panels,

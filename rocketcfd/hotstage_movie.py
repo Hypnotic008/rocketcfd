@@ -53,7 +53,8 @@ class _Field:
                           snap.get("vol_Y"))
             sol = m["vol_solid"]
             out.append(((m["vx"], m["vy"], m["vz"]), dict(T=_fill_solid(T, sol), p=_fill_solid(p, sol),
-                        V=self._speed(snap["vol_rho"], snap["vol_u"], snap["vol_v"], snap["vol_w"], sol))))
+                        V=self._speed(snap["vol_rho"], snap["vol_u"], snap["vol_v"], snap["vol_w"], sol),
+                        G=self._glow(T, snap["vol_rho"], snap.get("vol_Y"), sol))))
         for k in range(self.np_):
             if f"p{k}_rho" not in snap:
                 continue
@@ -61,8 +62,18 @@ class _Field:
                           snap.get(f"p{k}_Y"))
             sol = m[f"p{k}_solid"]
             out.append(((m[f"p{k}_x"], m[f"p{k}_y"], m[f"p{k}_z"]), dict(T=_fill_solid(T, sol), p=_fill_solid(p, sol),
-                        V=self._speed(snap[f"p{k}_rho"], snap[f"p{k}_u"], snap[f"p{k}_v"], snap[f"p{k}_w"], sol))))
+                        V=self._speed(snap[f"p{k}_rho"], snap[f"p{k}_u"], snap[f"p{k}_v"], snap[f"p{k}_w"], sol),
+                        G=self._glow(T, snap[f"p{k}_rho"], snap.get(f"p{k}_Y"), sol))))
         return out
+
+    def _glow(self, T, rho, Y, solid):
+        """Temperature of the gas that glows: exhaust (fraction >= 0.15 with the tracer; without it
+        all gas) dense enough to matter; 200 K elsewhere."""
+        T = np.asarray(T, np.float64)
+        ok = ~solid & (np.asarray(rho, np.float64) >= self.th["rho_min"])
+        if Y is not None:
+            ok &= np.asarray(Y, np.float64) >= 0.15
+        return np.where(ok, T, 200.0)
 
     def _speed(self, rho, u, v, w, solid):
         """Gas speed, zero in solid cells and in gas too thin to matter (rho < rho_min)."""
@@ -127,6 +138,29 @@ def _schlieren(rho, solid, h):
     g = np.log10(np.maximum(g, 1e-3))
     lo, hi = np.nanpercentile(g, 40), np.nanpercentile(g, 99.7)
     return np.where(np.isfinite(r), np.clip((g - lo) / max(hi - lo, 1e-6), 0, 1), np.nan)
+
+
+def glow_cmap():
+    """Emission colours for a methalox plume by gas temperature: transparent violet where it is
+    cool, blue through lavender to a white core (CH / OH / H2O band glow of a soot-free methane
+    flame, not a black body). An artistic map tied to the computed temperature, not radiative transfer."""
+    import matplotlib.colors as mc
+    return mc.LinearSegmentedColormap.from_list("methalox_glow", [
+        (0.0, "#14062e"), (0.25, "#3a1f8f"), (0.5, "#4f63e8"), (0.72, "#8fb0ff"), (0.88, "#d9e4ff"), (1.0, "#ffffff")])
+
+
+def bloom(img, strength=0.9, threshold=0.5):
+    """Photographic bloom: blur the bright parts of an RGB uint8 image at two radii and add them
+    back, so the plume core glows past its edge."""
+    from scipy.ndimage import gaussian_filter
+    f = img[..., :3].astype(np.float32) / 255.0
+    lum = 0.2126 * f[..., 0] + 0.7152 * f[..., 1] + 0.0722 * f[..., 2]
+    bright = f * np.clip((lum - threshold) / (1 - threshold), 0, 1)[..., None]
+    w = img.shape[1]
+    glow = 0.6 * np.stack([gaussian_filter(bright[..., c], 0.006 * w) for c in range(3)], -1) + \
+        0.4 * np.stack([gaussian_filter(bright[..., c], 0.02 * w) for c in range(3)], -1)
+    out = 1 - (1 - f) * (1 - np.clip(strength * glow, 0, 1))          # screen blend
+    return (np.clip(out, 0, 1) * 255).astype(np.uint8)
 
 
 def _static_meshes(S, PB, cache=None, h=0.12):
@@ -391,6 +425,17 @@ def render_hotstage(folder, out, quantity="temperature", camera="cutaway", width
                     img.point_data["V"] = np.clip(np.nan_to_num(Vg, nan=0.0), 0, 4000).astype(np.float32)
                     sc_, cm_, cl_ = "V", "Blues_r", [1500.0, 3800.0]
                     op_ = [0.0, 0.0, 0.02, 0.08, 0.18, 0.3]
+                elif plume == "glow":
+                    # the exhaust glowing by its temperature; only gas that is mostly exhaust
+                    # (tracer), so the shock-heated air round the stack stays clear
+                    Tg = _FinestGrid(levs)("G", np.asarray(img.points))
+                    Tg = np.clip(np.nan_to_num(Tg, nan=200.0), 200, 4000)
+                    # soften the cell steps of the coarser grids: a luminous gas has no hard edges
+                    from scipy.ndimage import gaussian_filter
+                    Tg = gaussian_filter(Tg.reshape(dims[::-1]), 1.2).ravel()
+                    img.point_data["T"] = Tg.astype(np.float32)
+                    sc_, cm_, cl_ = "T", glow_cmap(), [900.0, 3700.0]
+                    op_ = [0.0, 0.0, 0.03, 0.09, 0.2, 0.38]
                 else:
                     Tg = _FinestGrid(levs)("T", np.asarray(img.points))
                     img.point_data["T"] = np.clip(np.nan_to_num(Tg, nan=th["T_inf"]), 200, 4000).astype(np.float32)
@@ -405,6 +450,8 @@ def render_hotstage(folder, out, quantity="temperature", camera="cutaway", width
         pl.camera_position = cam(fi / max(len(frames) - 1, 1))
         pl.camera.view_angle = 30.0
         img3 = pl.screenshot(return_img=True)
+        if plume == "glow":
+            img3 = bloom(img3)
         if diagnose and fi == 0:
             print(f"diagnose: 3-D image {img3.shape}, mean {img3.mean():.1f}; actors drawn: {len(pl.actors)}"
                   f"{'' if volume else ' (no volume)'}{'' if ghost else ' (no ghost)'}")
@@ -471,6 +518,7 @@ def render_hotstage(folder, out, quantity="temperature", camera="cutaway", width
         fig.text(0.012, 0.06, f"protection plates: {Tp:5.0f} K  {Pp:6.0f} kPa   bare dome: {Td:5.0f} K   truss: {Tt:5.0f} K"
                               "   (99.5th percentile, gas next to the wall)", color="#c8c8c8", fontsize=10.5, family="monospace")
         fig.text(0.012, 0.03, f"surfaces: {qlab.lower()} [{unit}]   plume: " + ("gas speed > 1.5 km/s, blue-white (volume)   " if plume == "speed"
+                                                         else "exhaust glow by gas temperature, 900-3700 K   " if plume == "glow"
                                                          else "gas temperature (volume)   ") +
                               f"white rims: dome protection plates" + ("   (cutaway: near half see-through)" if cut else ""),
                  color="#8c8c8c", fontsize=9.5)

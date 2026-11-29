@@ -46,6 +46,8 @@ guessed aero coefficients in CatchSim (`quatsim/aero.py`).
   - An orbital-entry case with presets.
   - Six quick-start tiles on Home, including re-entry.
   - Orbital-entry runs in the run list.
+* **Glowing-plume films** (`--plume glow`): the exhaust glows by its temperature, with bloom; also
+  two buttons on the app's Hot staging page.
 * **Hot-staging CAD.**
   - Grid fins in the hot-staging films use the CAD lattice.
   - The ship's flaps are tapered, with hinge fairings and aerocovers.
@@ -830,7 +832,11 @@ The film (`--mode hotstage`):
 - **Plume volume.** `--plume speed` (default) shows gas faster than 1.5 km/s in blue-white:
   the jets from each nozzle exit to the dome, and the flow leaving sideways. `--plume temperature`
   shows gas temperature, which is highest where the gas has stopped (on the dome, and in the
-  rebound filling the aft cavity) and lowest in the expanding jet cores.
+  rebound filling the aft cavity) and lowest in the expanding jet cores. `--plume glow` is the
+  film look: only gas that is mostly exhaust (tracer fraction >= 0.15) glows, coloured by its
+  temperature from violet through blue to a white core (the band glow of a soot-free methalox
+  flame, an artistic map, not radiative transfer), softened and with a photographic bloom.
+  Shock-heated air stays clear.
 - **Options.** `--no-ghost` leaves the cutaway's near half out entirely. `--diagnose` prints
   what the first frame draws.
 
