@@ -498,6 +498,22 @@ def vehicle_meshes(meta=None, h=0.06):
         print(f"building the body model ({h} m, once) -> {path}", flush=True)
         write_stl_chunked(lambda X, Y, Z: super_heavy_sdf(X, Y, Z, P), (-0.8, -6.2, -6.2), (P.length + 0.2, 6.2, 6.2), h, path)
     body = pv.read(path).smooth(n_iter=15)
+    # the V3 hot stage stays with the booster: the truss of round tubes and the dome's protection
+    # plates, meshed over the top few metres only (cached alongside)
+    hpath = os.path.join(root, f"_hotstage_v3_h{min(h, 0.05):g}.stl")
+    try:
+        if not os.path.exists(hpath):
+            from .vehicles.starship import StarshipParams, interstage_sdf
+            from .vehicles.super_heavy import v3_params
+            from .output import write_stl_chunked
+            P = v3_params(fin_model="none")
+            S = StarshipParams(ring_style="v3_truss")
+            print(f"building the hot-stage model (once) -> {hpath}", flush=True)
+            write_stl_chunked(lambda X, Y, Z: interstage_sdf(X, Y, Z, S, P.tank_top_x, P.dome_rise),
+                              (P.tank_top_x - 0.3, -4.8, -4.8), (S.x_aft + 0.3, 4.8, 4.8), min(h, 0.05), hpath)
+        body = body.merge(pv.read(hpath).smooth(n_iter=10))
+    except Exception as e:                                  # noqa: BLE001
+        print("hot stage not drawn:", e)
     fins = fin_meshes(meta or {"fins": {"model": "parametric"}})
     return body, fins
 
