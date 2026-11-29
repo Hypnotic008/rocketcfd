@@ -30,8 +30,27 @@ guessed aero coefficients in CatchSim (`quatsim/aero.py`).
 | Cinematic renders and movies (vortex surfaces coloured by Mach, schlieren, LAVA-style) (`python -m rocketcfd.cinematic`) | done |
 | Engine plumes (nozzle-exit inflow), landing burns (`--engines`), hot staging (`cases/hot_staging.py`) | done, underexpanded-jet check |
 | Probes (time histories, spectra), restarts across grids / physics | done |
+| Starship entry from orbit: rarefied-to-continuum panel aero, heating, tile temperatures, 3-DOF (`python -m rocketcfd.reentry`) | done, engineering level |
 
-### What changed in the latest round (Nov 28: hot staging)
+### What changed in the latest round (Nov 29: re-entry from orbit, app)
+
+* **Starship entry from orbit** (`python -m rocketcfd.reentry`, see
+  [Starship re-entry](#starship-re-entry)). The whole entry from 120 km at orbital speed, where
+  CFD does not reach. Newtonian and free-molecular panel aerodynamics on the ship's own surface,
+  bridged by Knudsen number; Sutton-Graves heating; radiative-equilibrium tile temperatures; 3-DOF
+  trajectory.
+* **Flaps that move** (`StarshipParams.flap_deflection`, `--flaps`). The CFD re-entry case now
+  puts the wind on the belly (-y). Before, it came from +z, so the flaps were edge-on.
+* **App.**
+  - A **Re-entry** page with headline numbers, figures, a flow-regime guide and one-click runs.
+  - An orbital-entry case with presets.
+  - Six quick-start tiles on Home, including re-entry.
+  - Orbital-entry runs in the run list.
+* **Hot-staging CAD.**
+  - Grid fins in the hot-staging films use the CAD lattice.
+  - The ship's flaps are tapered, with hinge fairings and aerocovers.
+
+### Earlier round (Nov 28: hot staging)
 
 * **Hot staging rebuilt** (see [Hot staging](#hot-staging)):
   - the V3 truss of round tubes;
@@ -826,15 +845,111 @@ The film (`--mode hotstage`):
 
 ## Starship re-entry
 
-`cases/starship_reentry.py`: the ship alone, belly first at high angle of attack (default Mach 8,
-55 km, 65 deg), flaps out; steady implicit inviscid solution, axial / normal force and pitching
-moment. One perfect gas: above Mach ~6 real air dissociates, so the shock layer here is too hot
-and stands off too far; shapes, pressures and moments are first-order.
+Re-entry from orbit is two problems, and rocketcfd handles them with two tools:
+
+| Altitude | Regime | What is right there | Here |
+|---|---|---|---|
+| > ~110 km | free molecular (Kn > 10) | molecules hit the hull one at a time | panel method, diffuse reflection (Schaaf & Chambre) |
+| ~110-75 km | transitional | neither continuum nor free molecular (DSMC territory) | bridge between the two by Knudsen number (Wilmoth) |
+| ~75-40 km | hypersonic continuum, real gas | peak heating; the shock layer is at 5000-10 000 K and the air dissociates | modified Newtonian (real-gas Cp_max), Sutton-Graves heating |
+| < ~40 km, M < 8 | continuum | perfect-gas CFD is good for shapes, pressures and moments | `cases/starship_reentry.py` (this code's solver) |
+
+A perfect-gas finite-volume solver can't do the top three rows. It has no rarefied physics and no
+chemistry, and at Mach 25 its shock-layer temperature would be ~3× too high. Entry vehicles are
+designed the same way: engineering methods for the trajectory and the heating, CFD for chosen
+points lower down.
+
+### The entry from orbit: `python -m rocketcfd.reentry`
+
+It runs on the CPU and takes seconds. The model:
+
+* **Starship's own surface.** A marching-cubes mesh of the same geometry as the CFD, with the flaps
+  at their deflections (`--flaps aft+z aft-z fwd+z fwd-z`; positive folds a flap toward the belly).
+* **Aerodynamics.** Modified Newtonian panels plus free-molecular panels, bridged by the Knudsen
+  number. At 65° the ship has L/D 0.39 and a ballistic coefficient of ~250 kg/m².
+* **Pitch.** It computes the centre of pressure and how far the flaps move it
+  (`--flap-authority`): folding the aft flaps 80° moves it ~1.8 m forward; folding the forward
+  flaps moves it ~0.9 m aft. The ship trims where its centre of mass sits inside that band.
+* **Heating.** Sutton-Graves at the belly's radius (4.5 m), spread over the windward side by
+  incidence (sin^1.5). Tiles are taken at radiative equilibrium (ε 0.85).
+* **Trajectory.** Planar 3-DOF over a spherical Earth from 120 km at 7.6 km/s and -1.2°, with a
+  bank angle and lift rolled up below 25 km.
+
+Default entry (140 t, 65° angle of attack, bank 50°):
+
+| Quantity | Value |
+|---|---|
+| Peak heat flux | 39 W/cm², 270 s after entry, at 63 km, 6.85 km/s, Mach 22 |
+| Tile temperature | ~1690 K |
+| Peak load | 3.2 g |
+| Downrange | 3100 km in ~10 min |
+
+Outputs:
+
+* `reentry_trajectory.png`: altitude with the flow-regime bands, heating, tile temperature, load,
+  dynamic pressure;
+* `reentry_tiles.png`: tile temperatures on the ship at peak heating, belly and side views;
+* `reentry_summary.json` and `reentry_history.npz`.
+
+The app's **Re-entry** page shows these figures and runs the model with one click.
+
+Checks (`tests/reentry_model.py`):
+
+* Newtonian sphere CD = Cp_max/2: 0.01 %.
+* Free-molecular sphere against the exact formula: 0.02 %.
+* Peak deceleration of a steep ballistic entry against Allen-Eggers, with the local scale height:
+  6.5 %.
+
+How far to trust it:
+
+* Heating is a correlation, ±30 %.
+* Left out:
+  - shock-layer radiation (small below 8 km/s);
+  - the catalytic wall;
+  - gaps, steps and flap-hinge heating (often the hot spots in practice);
+  - Earth's rotation.
+* Mass, entry state and bank profile are assumptions.
+* The aerodynamic coefficients depend on the mesh. The centre of pressure moves ~0.5 m between
+  0.2 and 0.3 m panels; the flap effects don't.
+
+```bash
+python -m rocketcfd.reentry                                   # nominal entry
+python -m rocketcfd.reentry --bank 0 --out results/reentry_orbit_liftup
+python -m rocketcfd.reentry --flaps 40 40 0 0 --flap-authority --out results/reentry_orbit_flaps40
+```
+
+### CFD at one point lower down: `cases/starship_reentry.py`
+
+This case runs the ship alone, belly first at a high angle of attack (default Mach 8, 55 km, 65°),
+with the flaps out. It is a steady implicit inviscid solution and gives axial and normal force and
+the pitching moment.
+
+* **Geometry.** The heat shield faces -y and the flaps stick out at ±z, with their faces into the
+  wind. The pitch plane is x-y, so CN = CY toward the lee and the pitching moment is Cn, positive
+  nose up.
+* **Gas.** One perfect gas. Above Mach ~6 real air dissociates, so the shock layer here is too hot
+  and stands off too far. Shapes, pressures and moments are first-order.
+* **Agreement with the panel model.** After 100 coarse iterations, L/D is 0.40 against the panel
+  model's 0.39.
 
 ```bash
 python cases/starship_reentry.py --mach 8 --alt 55000 --aoa 65 --h 0.3 --out results/reentry
+python cases/starship_reentry.py --flaps 0 0 30 30 --h 0.3 --out results/reentry_fwd30
 python -m rocketcfd.cinematic results/reentry --mode orbit --style mach
 ```
+
+### Next steps for re-entry
+
+1. **Aero table from the CFD.** Mach 3-8 below 50 km with flap sweeps, to replace Newtonian where
+   CFD is valid. The model then uses the CFD table below Mach 8 and Newtonian above.
+2. **Effective-γ CFD.** Run with γ ≈ 1.15-1.2 to stand in for the dissociated shock layer. This
+   gets shock stand-off and pressures much closer at Mach 10-20, though not the temperatures.
+3. **6-DOF and control.** Pitch with the flap authority from step 1, and bank reversals to fly a
+   downrange target.
+4. **Tile heating by area.** Combine the windward heating map with the flap hinge and leeward
+   hot spots (flight footage shows these).
+5. **Films.** The ship coloured by tile temperature along the trajectory, with the plasma sheath
+   drawn from the shock-layer temperature.
 
 ## Restarts
 
