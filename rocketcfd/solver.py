@@ -207,7 +207,7 @@ class Solver:
         # set with set_state_caps for runs with near-vacuum regions (plumes at altitude)
         self.pr_max = 0.0
         self.v_max = 0.0
-        self.h_max = 0.0
+        self.h0_max = 0.0
 
         t0 = time.time()
         shape = tuple(m + 2 * NG for m in self.n)
@@ -950,7 +950,7 @@ class Solver:
         wp, K, w = self._wp, self._K, self._w
         shape = tuple(self.U.shape[1:])
         self._L(K.prim_kernel, shape, [w[Ukey], self.gamma, self.rho_min, self.p_min, w["W"],
-                                       float(self.pr_max), float(self.v_max), float(self.h_max)])
+                                       float(self.pr_max), float(self.v_max), float(self.h0_max)])
         if self._iface is not None:
             self._iface(self, tkey)
         self._fill_bc(self.W_buf)
@@ -1075,7 +1075,7 @@ class Solver:
         to the density floor keep their energy and run away (1e5-1e8 K)."""
         self.pr_max = 0.0 if not T_max else float(R * T_max)
         self.v_max = 0.0 if not V_max else float(V_max)
-        self.h_max = 0.0 if not H_max else float(H_max)
+        self.h0_max = 0.0 if not H_max else float(H_max)
 
     def fastest_cell(self):
         """Where the time step is set: dict(x, y, z, rate, rho, p, speed, T, h) of the cell with the
