@@ -421,6 +421,8 @@ def _run_meta(folder):
             meta.update(d.get("meta", {}))
             if "jets" in d:
                 meta.setdefault("ignition", d["jets"].get("ignition"))
+                if d["jets"].get("full_thrust_t") is not None:
+                    meta.setdefault("full_thrust_t", d["jets"]["full_thrust_t"])
             if "geometry" in d:
                 for k, v in d["geometry"].items():
                     meta.setdefault(k, v)
@@ -442,7 +444,7 @@ def compare(folders, labels=None, out=None, t_from=None):
     for f, lab in zip(folders, labels):
         m = load_mesh(f)
         meta = _run_meta(f)
-        t0 = float(meta["ignition"]) if t_from is None else t_from
+        t0 = float(meta.get("full_thrust_t", meta["ignition"])) if t_from is None else t_from
         mp, mT, n_s = full_thrust_means(f, t0)
         if mp is None:
             print(f"compare: {f}: no snapshots after t = {t0 * 1e3:.1f} ms, skipped")
@@ -578,7 +580,7 @@ def report(folder, out=None):
 
     # full thrust: per-vertex time mean over the snapshots after the ignition ramp (the start-up
     # shock sets the whole-run peaks; the steady impingement is what the plates live with)
-    t_ign = float(H.get("meta", {}).get("ignition", 0.0))
+    t_ign = float(H.get("meta", {}).get("full_thrust_t", H.get("meta", {}).get("ignition", 0.0)))
     mean_p, mean_T, n_s = full_thrust_means(folder, t_ign)
 
     # per plate: peak over the run, and the full-thrust mean

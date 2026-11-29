@@ -1570,13 +1570,23 @@ DIV_KERNELS = [[_make_div_kernel(d, v) for d in range(3)] for v in (0, 1)]
 # ---------------------------------------------------------------- engine jets
 @wp.kernel
 def jet_kernel(W: wp.array4d(dtype=wp.float32), cells: wp.array(dtype=wp.vec3i), state: wp.array(dtype=vec5),
-               group: wp.array(dtype=wp.int32), ambient: vec5, throttle: wp.array(dtype=wp.float32)):
+               group: wp.array(dtype=wp.int32), ambient: vec5, throttle: wp.array(dtype=wp.float32),
+               mode: wp.array(dtype=wp.int32)):
     """Nozzle-exit inflow: the solid cells just inside each nozzle exit hold the exhaust state
     (overriding the immersed-boundary mirror), so the jet flows out through the exit plane.
-    throttle[jet] 0..1 blends from the ambient state (ignition / shutdown transients)."""
+    throttle[jet] 0..1 blends from the ambient state (ignition / shutdown transients).
+    mode[jet] = 1 (rocket start-up): only density and pressure follow the throttle (the chamber
+    pressure); the exit velocity is the full one from the first instant, as in a nozzle that
+    flows supersonic as soon as it lights (exit Mach and temperature are set by the area ratio
+    and the chamber temperature, not by the chamber pressure)."""
     t = wp.tid()
     c = cells[t]
-    q = ambient + (state[t] - ambient) * throttle[group[t]]
+    g_ = group[t]
+    th = throttle[g_]
+    q = ambient + (state[t] - ambient) * th
+    if mode[g_] == 1 and th > 0.0:
+        st = state[t]
+        q = vec5(q[0], st[1], st[2], st[3], q[4])
     for m in range(5):
         W[m, c[0], c[1], c[2]] = q[m]
 
@@ -1642,11 +1652,19 @@ def tracer_ib_kernel(Y: wp.array3d(dtype=wp.float32), ghost: wp.array(dtype=wp.v
 
 @wp.kernel
 def tracer_jet_kernel(Y: wp.array3d(dtype=wp.float32), cells: wp.array(dtype=wp.vec3i),
-                      group: wp.array(dtype=wp.int32), throttle: wp.array(dtype=wp.float32)):
-    """Nozzle-exit cells hold exhaust (blended from air with the ignition ramp, as the jet state)."""
+                      group: wp.array(dtype=wp.int32), throttle: wp.array(dtype=wp.float32),
+                      state: wp.array(dtype=vec5), ambient: vec5):
+    """Nozzle-exit cells: the exhaust's share of the mass there, as the jet state blends the
+    exhaust density in from the ambient (throttle): th rho_e / (th rho_e + (1 - th) rho_a)."""
     t = wp.tid()
     c = cells[t]
-    Y[c[0], c[1], c[2]] = wp.clamp(throttle[group[t]], 0.0, 1.0)
+    th = wp.clamp(throttle[group[t]], 0.0, 1.0)
+    re = th * state[t][0]
+    ra = (1.0 - th) * ambient[0]
+    y = float(0.0)
+    if re + ra > 0.0:
+        y = re / (re + ra)
+    Y[c[0], c[1], c[2]] = y
 
 
 def _make_tracer_div_kernel(D: int):

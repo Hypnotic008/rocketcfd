@@ -112,6 +112,8 @@ class Solver:
                      self.jet_throttle (0..1, or a list with one value per jet) blends from ambient
                      (ignition transients). Warp backend. Optional per jet: R (the exhaust's gas constant:
                      density p / (R T)), lip=True (no exhaust cell borders the outside flow sideways),
+                     ramp='chamber' (with the throttle only density and pressure rise, the exit
+                     velocity is the full one at once: a rocket nozzle starting up),
                      area (nominal exit area: the density is scaled so the resolved exit disk carries
                      the engine's mass flow and momentum flux).
         thin_normals : thin-wall faces use the real plate normal for the wall pressure (default);
@@ -449,10 +451,14 @@ class Solver:
         states = np.concatenate(states).astype(np.float32)
         self._jet_thr = torch.ones(len(self.jets), dtype=torch.float32, device=self.device)
         self._jet_thr_np = np.ones(len(self.jets), np.float32)
+        # ramp: 'blend' (the whole state from the ambient, default) or 'chamber' (rocket start-up:
+        # the exit velocity at once, density and pressure with the throttle)
+        mode = np.array([1 if jt.get("ramp", "blend") == "chamber" else 0 for jt in self.jets], np.int32)
         return dict(n=len(cells), cells=wp.array(cells, dtype=wp.vec3i, device=self._wdev),
                     state=wp.array(states, dtype=K.vec5, device=self._wdev),
                     group=wp.array(np.concatenate(groups), dtype=wp.int32, device=self._wdev),
-                    ambient=K.vec5(*[float(v) for v in self.W_inf]), throttle=wp.from_torch(self._jet_thr))
+                    ambient=K.vec5(*[float(v) for v in self.W_inf]), throttle=wp.from_torch(self._jet_thr),
+                    mode=wp.array(mode, dtype=wp.int32, device=self._wdev))
 
     def _init_turbulence(self):
         """Freestream k and omega (NASA Turbulence Modeling Resource SST defaults) everywhere."""
@@ -944,7 +950,8 @@ class Solver:
             if np.any(thr != self._jet_thr_np):                 # upload only when it changes
                 self._jet_thr_np = thr.copy()
                 self._jet_thr.copy_(torch.as_tensor(self._jet_thr_np))
-            self._L(K.jet_kernel, jt["n"], [w["W"], jt["cells"], jt["state"], jt["group"], jt["ambient"], jt["throttle"]])
+            self._L(K.jet_kernel, jt["n"], [w["W"], jt["cells"], jt["state"], jt["group"], jt["ambient"], jt["throttle"],
+                                            jt["mode"]])
         if self.tracer:
             self._wtracer_prim("Q" if Ukey == "U" else "Q1", Ukey)
         self._L(K.shock_kernel, shape, [w["W"], self._active_sensor, self.shock_threshold, w["S"]])
@@ -976,7 +983,8 @@ class Solver:
             self._L(K.tracer_ib_kernel, ib["n"], [w["Y"], ib["ghost"], ib["corner"], ib["weight"]])
         jt = getattr(self, "_wp_jets", None)
         if jt is not None:
-            self._L(K.tracer_jet_kernel, jt["n"], [w["Y"], jt["cells"], jt["group"], jt["throttle"]])
+            self._L(K.tracer_jet_kernel, jt["n"], [w["Y"], jt["cells"], jt["group"], jt["throttle"], jt["state"],
+                                                   jt["ambient"]])
 
     def _wturb(self, kk, oo, outk, outo, a0, a1, local, dual=None):
         """SST residual on stage state (kk, oo) and point-implicit update into (outk, outo).

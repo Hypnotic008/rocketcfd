@@ -658,6 +658,18 @@ The solver cannot move bodies during a run, so the separation is a sweep of froz
 Each is a short run at one gap with that gap's cant; compare the dome and plate loads across
 them (see the commands).
 
+**Ignition.**
+
+- **Start-up.** The engines start as rockets do: the exit velocity and temperature are the full
+  ones from the first instant, and only density and pressure (mass flow, thrust) rise with the
+  chamber pressure over `--ignition` seconds.
+- **Ramp shape.** The earlier ramp blended the whole state up from still air. Early on, the
+  exhaust then left the nozzles subsonic and spilled sideways into the aft cavity.
+- **Staggered start.** The sea-level Raptors start first; the vacuum Raptors start
+  `--vac-delay` later (default one ramp time; 0 lights all six together).
+- **Compressed timeline.** Real start-up takes a sizeable fraction of a second; this model
+  compresses it.
+
 **Engines** (`rocketcfd.engines`, `python -m rocketcfd.engines` prints the table):
 
 | | Raptor 3 sea level (×3 ship, ×3 booster centre) | Raptor 3 vacuum (×3 ship) |
@@ -796,6 +808,12 @@ The film (`--mode hotstage`):
   density-gradient schlieren over the gas temperature instead.
 - **Bottom left.** The plates' pressure and gas temperature against time, with a cursor at the
   current frame.
+- **Plume volume.** `--plume speed` (default) shows gas faster than 1.5 km/s in blue-white:
+  the jets from each nozzle exit to the dome, and the flow leaving sideways. `--plume temperature`
+  shows gas temperature, which is highest where the gas has stopped (on the dome, and in the
+  rebound filling the aft cavity) and lowest in the expanding jet cores.
+- **Options.** `--no-ghost` leaves the cutaway's near half out entirely. `--diagnose` prints
+  what the first frame draws.
 
 **Limits.**
 

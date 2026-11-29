@@ -64,6 +64,10 @@ def main(argv=None):
                     help="gas temperature counts only above this density [kg/m^3] (thin gas: no heat)")
     ap.add_argument("--ship-engines", default="all", choices=["none", "sea-level", "all"])
     ap.add_argument("--ignition", type=float, default=0.02, help="ship engine ramp-up time [s]")
+    ap.add_argument("--vac-delay", type=float, default=None,
+                    help="staggered start: the vacuum Raptors begin their ramp this long after the sea-level "
+                         "ones [s] (default: one ramp time, so they light as the sea-level engines reach full "
+                         "thrust; 0: all six together). Real timings are longer; this model compresses them")
     ap.add_argument("--time", type=float, default=0.15, help="physical time to simulate [s]")
     ap.add_argument("--cfl", type=float, default=0.6)
     ap.add_argument("--snapshots", type=int, default=0)
@@ -113,6 +117,7 @@ def main(argv=None):
                 j.update(p=float(e["p_e"]), engine=e)
             jets.append(j)
     n_ship = 0
+    kinds = ["booster"] * len(jets)
     if a.ship_engines != "none":
         for fr in engine_frames(S):
             kind = fr["kind"]
@@ -121,8 +126,13 @@ def main(argv=None):
             spec = EN.RAPTOR3_SL if kind == "sea level" else EN.RAPTOR3_VAC
             spec = dataclasses.replace(spec, exit_diameter=2 * fr["exit_r"])
             jets.append(EN.jet(spec, fr["exit"], fr["dir"], p_amb=p))
+            kinds.append("sl" if kind == "sea level" else "vac")
             n_ship += 1
-    print(f"{len(jets)} jets ({n_ship} ship engines, ramp {a.ignition} s):")
+    if a.vac_delay is None:
+        a.vac_delay = a.ignition
+    print(f"{len(jets)} jets ({n_ship} ship engines: sea-level ramp 0 -> {a.ignition * 1e3:.0f} ms, vacuum "
+          f"{a.vac_delay * 1e3:.0f} -> {(a.vac_delay + a.ignition) * 1e3:.0f} ms; exit velocity from the start, "
+          f"mass flow with the chamber pressure):")
     seen = set()
     for j in jets:
         e = j["engine"]
@@ -284,13 +294,17 @@ def main(argv=None):
                     fn(step, t_)
         snap = (max(per, 1), _hook)
 
-    # ship engines ramp up with time (set per chunk); booster engines run throughout
+    # ship engines ramp up with time (set per chunk), the sea-level ones first, the vacuum ones
+    # a.vac_delay later; booster engines run throughout
+    kinds_a = np.array(kinds)
+
     def set_throttle(t_):
-        thr = min(1.0, t_ / max(a.ignition, 1e-9))
-        vals = np.where(ship_jet, thr, 1.0).astype(np.float32)
+        th_sl = float(np.clip(t_ / max(a.ignition, 1e-9), 0.0, 1.0))
+        th_vac = float(np.clip((t_ - a.vac_delay) / max(a.ignition, 1e-9), 0.0, 1.0))
+        vals = np.where(kinds_a == "sl", th_sl, np.where(kinds_a == "vac", th_vac, 1.0)).astype(np.float32)
         for g_ in grids:
             g_.jet_throttle = vals
-        return thr
+        return th_sl, (th_vac if (kinds_a == "vac").any() else th_sl)
 
     hist = []
     if a.resume and os.path.exists(os.path.join(a.out, "loads.json")):
@@ -299,6 +313,7 @@ def main(argv=None):
     t0 = time.time()
     t_ckpt = time.time()
     meta = dict(alt=a.alt, mach=a.mach, ring=a.ring, ring_h=a.ring_h, wall_h=a.wall_h, ignition=a.ignition,
+                vac_delay=a.vac_delay, full_thrust_t=a.ignition + (a.vac_delay if (kinds_a == "vac").any() else 0.0),
                 sl_cant=a.sl_cant, vac_cant=a.vac_cant, gap=a.gap,
                 booster_engines=a.booster_engines, ship_engines=a.ship_engines, **thermo)
 
@@ -308,7 +323,8 @@ def main(argv=None):
                    grid=dict(h=a.h, ring=a.ring, ring_h=a.ring_h, wall_h=a.wall_h,
                              cells=int(sum(np.prod(g_.n) for g_ in grids)), steps=s.step_count,
                              wall_s=time.time() - t0, solver="explicit time-accurate"),
-                   jets=dict(n=len(jets), ship=n_ship, ignition=a.ignition, engines=engine_info),
+                   jets=dict(n=len(jets), ship=n_ship, ignition=a.ignition, vac_delay=a.vac_delay,
+                             full_thrust_t=meta["full_thrust_t"], engines=engine_info),
                    history=hist)
         with open(f"{a.out}/loads.json", "w") as fh:
             json.dump(res, fh, indent=1, default=float)
@@ -334,7 +350,7 @@ def main(argv=None):
         k = chunk
         if done:
             k = max(1, min(chunk, int(np.ceil((a.time - s.t) / ((s.t - t_start) / done)))))
-        thr = set_throttle(s.t)
+        thr, thr_v = set_throttle(s.t)
         if patches:
             runner.run_explicit(k, chunk=k, first_order_steps=50, time_accurate=True, snapshot=snap)
         else:
@@ -347,7 +363,7 @@ def main(argv=None):
         rate = (s.t - t_start) / max(el, 1e-9)
         eta = max(a.time - s.t, 0.0) / rate / 3600 if rate > 0 else float("nan")
         togo = f"~{eta:.1f} h to go" if eta >= 1 else f"~{eta * 60:.0f} min to go"
-        print(f"step {s.step_count:6d}  t = {s.t*1e3:7.2f} ms  ignition {thr:4.2f}  axial force: ship {Fs[0]/1e3:+9.1f} kN, "
+        print(f"step {s.step_count:6d}  t = {s.t*1e3:7.2f} ms  engines SL {thr:4.2f} vac {thr_v:4.2f}  axial force: ship {Fs[0]/1e3:+9.1f} kN, "
               f"booster {Fb[0]/1e3:+9.1f} kN   ({el:.0f} s, {togo})", flush=True)
         if a.checkpoint_min and time.time() - t_ckpt > 60 * a.checkpoint_min:
             checkpoint()

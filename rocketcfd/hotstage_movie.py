@@ -52,15 +52,22 @@ class _Field:
             T, p = _gas_T(snap["vol_rho"], snap["vol_dp"], snap["vol_u"], snap["vol_v"], snap["vol_w"], p_inf, th,
                           snap.get("vol_Y"))
             sol = m["vol_solid"]
-            out.append(((m["vx"], m["vy"], m["vz"]), dict(T=_fill_solid(T, sol), p=_fill_solid(p, sol))))
+            out.append(((m["vx"], m["vy"], m["vz"]), dict(T=_fill_solid(T, sol), p=_fill_solid(p, sol),
+                        V=self._speed(snap["vol_rho"], snap["vol_u"], snap["vol_v"], snap["vol_w"], sol))))
         for k in range(self.np_):
             if f"p{k}_rho" not in snap:
                 continue
             T, p = _gas_T(snap[f"p{k}_rho"], snap[f"p{k}_dp"], snap[f"p{k}_u"], snap[f"p{k}_v"], snap[f"p{k}_w"], p_inf, th,
                           snap.get(f"p{k}_Y"))
             sol = m[f"p{k}_solid"]
-            out.append(((m[f"p{k}_x"], m[f"p{k}_y"], m[f"p{k}_z"]), dict(T=_fill_solid(T, sol), p=_fill_solid(p, sol))))
+            out.append(((m[f"p{k}_x"], m[f"p{k}_y"], m[f"p{k}_z"]), dict(T=_fill_solid(T, sol), p=_fill_solid(p, sol),
+                        V=self._speed(snap[f"p{k}_rho"], snap[f"p{k}_u"], snap[f"p{k}_v"], snap[f"p{k}_w"], sol))))
         return out
+
+    def _speed(self, rho, u, v, w, solid):
+        """Gas speed, zero in solid cells and in gas too thin to matter (rho < rho_min)."""
+        V = np.sqrt(np.asarray(u, np.float64) ** 2 + np.asarray(v, np.float64) ** 2 + np.asarray(w, np.float64) ** 2)
+        return np.where(solid | (np.asarray(rho, np.float64) < self.th["rho_min"]), 0.0, V)
 
 
 def _plane(mesh, snap, th, xr, zr, h=0.03, plane="xy"):
@@ -150,7 +157,7 @@ def _plate_rims(S, PB):
 
 def render_hotstage(folder, out, quantity="temperature", camera="cutaway", width=1920, height=1080, fps=30,
                     tween=3, start=0, still_frame=None, title=None, progress=None, volume=True, plane="xy",
-                    panels="temperature-pressure", histories=True, ghost=True, diagnose=False):
+                    panels="temperature-pressure", histories=True, ghost=True, diagnose=False, plume="speed"):
     """panels: 'temperature-pressure' (the side panels) or 'schlieren' (density-gradient
     schlieren over gas temperature). histories: a small plot of the plates' pressure and gas
     temperature against time, with a cursor."""
@@ -273,6 +280,7 @@ def render_hotstage(folder, out, quantity="temperature", camera="cutaway", width
     if still_frame is not None:
         frames = [frames[min(still_frame, len(frames) - 1)]]
     t_ign = float(meta.get("jets", {}).get("ignition", 0.02))
+    t_vac = meta.get("jets", {}).get("vac_delay")             # None: a run before staggered starts
 
     writer = None
     if still_frame is None:
@@ -333,14 +341,24 @@ def render_hotstage(folder, out, quantity="temperature", camera="cutaway", width
                     dims[1] = int((box[3] - 0.0) / hv) + 1
                 img = pv.ImageData(dimensions=dims, spacing=(hv, hv, hv),
                                    origin=(box[0], 0.0 if cut else box[2], box[4]))
-                Tg = _FinestGrid(levs)("T", np.asarray(img.points))
-                img.point_data["T"] = np.clip(np.nan_to_num(Tg, nan=th["T_inf"]), 200, 4000).astype(np.float32)
+                if plume == "speed":
+                    # the jets themselves: ~3300-3600 m/s from each nozzle exit to the dome; the
+                    # gas that stopped on the dome and rebounds into the aft cavity is slow (and
+                    # hottest, which a temperature volume shows instead), the freestream 1.4 km/s
+                    Vg = _FinestGrid(levs)("V", np.asarray(img.points))
+                    img.point_data["V"] = np.clip(np.nan_to_num(Vg, nan=0.0), 0, 4000).astype(np.float32)
+                    sc_, cm_, cl_ = "V", "Blues_r", [1500.0, 3800.0]
+                    op_ = [0.0, 0.0, 0.02, 0.08, 0.18, 0.3]
+                else:
+                    Tg = _FinestGrid(levs)("T", np.asarray(img.points))
+                    img.point_data["T"] = np.clip(np.nan_to_num(Tg, nan=th["T_inf"]), 200, 4000).astype(np.float32)
+                    sc_, cm_, cl_ = "T", "inferno", [600.0, 3800.0]
+                    op_ = [0.0, 0.0, 0.015, 0.05, 0.11, 0.2]
                 if diagnose and fi == 0:
-                    Tv_ = np.asarray(img.point_data["T"])
-                    print(f"diagnose: plume volume {Tv_.size} voxels from {len(levs)} grids, T {Tv_.min():.0f}..{Tv_.max():.0f} K, "
-                          f"{int((Tv_ > 1000).sum())} voxels above 1000 K")
-                pl.add_volume(img, scalars="T", cmap="inferno", clim=[600.0, 3800.0],
-                              opacity=[0.0, 0.0, 0.015, 0.05, 0.11, 0.2], shade=False, mapper="fixed_point",
+                    a_ = np.asarray(img.point_data[sc_])
+                    print(f"diagnose: plume volume ({plume}) {a_.size} voxels from {len(levs)} grids, "
+                          f"{a_.min():.0f}..{a_.max():.0f}, {int((a_ > cl_[0]).sum())} voxels above {cl_[0]:.0f}")
+                pl.add_volume(img, scalars=sc_, cmap=cm_, clim=cl_, opacity=op_, shade=False, mapper="fixed_point",
                               show_scalar_bar=False, render=False)
         pl.camera_position = cam(fi / max(len(frames) - 1, 1))
         pl.camera.view_angle = 30.0
@@ -386,6 +404,7 @@ def render_hotstage(folder, out, quantity="temperature", camera="cutaway", width
         frame[:img2.shape[0], W3:W3 + img2.shape[1]] = img2[:height, :WP]
         # overlays on the 3-D view (matplotlib text on the composited frame)
         thr = min(1.0, t / max(t_ign, 1e-9))
+        thr_v = thr if t_vac is None else float(np.clip((t - float(t_vac)) / max(t_ign, 1e-9), 0.0, 1.0))
         names = hm["names"]
         def part_stat(prefix, arr, fn):
             vals = [arr[sl] for nm, sl, _ in HS.part_slices(hm) if (prefix in nm if prefix == "plate" else nm.startswith(prefix))]
@@ -402,13 +421,15 @@ def render_hotstage(folder, out, quantity="temperature", camera="cutaway", width
                         + (f", sea-level engines canted {S.sl_cant:g}° out" if S.sl_cant else "")
                         + (f", {S.sep_gap:g} m apart" if S.sep_gap else ""))
         fig.text(0.012, 0.955, txt, color="#efefef", fontsize=15, fontweight="bold")
-        fig.text(0.012, 0.92, f"t = {t * 1e3:6.1f} ms after ignition command   ship engines {100 * thr:3.0f} %   "
+        fig.text(0.012, 0.92, f"t = {t * 1e3:6.1f} ms after ignition command   sea-level Raptors {100 * thr:3.0f} %   "
+                               f"vacuum Raptors {100 * thr_v:3.0f} %   "
                                f"Mach {meta.get('condition', {}).get('mach', 4.5):.1f}, "
                                f"{meta.get('condition', {}).get('alt', 65e3) / 1e3:.0f} km", color="#c8c8c8", fontsize=11,
                  family="monospace")
         fig.text(0.012, 0.06, f"protection plates: {Tp:5.0f} K  {Pp:6.0f} kPa   bare dome: {Td:5.0f} K   truss: {Tt:5.0f} K"
                               "   (99.5th percentile, gas next to the wall)", color="#c8c8c8", fontsize=10.5, family="monospace")
-        fig.text(0.012, 0.03, f"surfaces: {qlab.lower()} [{unit}]   plume: gas temperature (volume)   "
+        fig.text(0.012, 0.03, f"surfaces: {qlab.lower()} [{unit}]   plume: " + ("gas speed > 1.5 km/s, blue-white (volume)   " if plume == "speed"
+                                                         else "gas temperature (volume)   ") +
                               f"white rims: dome protection plates" + ("   (cutaway: near half see-through)" if cut else ""),
                  color="#8c8c8c", fontsize=9.5)
         if len(ht) > 1 and np.isfinite(hp).any():

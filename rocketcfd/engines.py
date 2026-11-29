@@ -119,7 +119,7 @@ def jet(spec: RaptorSpec, center, direction=(-1.0, 0.0, 0.0), p_amb=0.0, gamma_s
     m_solver = e["V_e"] / np.sqrt(gamma_solver * e["R"] * e["T_e"])
     return dict(center=tuple(float(c) for c in center), direction=tuple(direction),
                 radius=radius_frac * 0.5 * e["exit_diameter"], area=float(np.pi * e["exit_diameter"] ** 2 / 4), mach=float(m_solver), p=float(e["p_e"]),
-                T=float(e["T_e"]), R=float(e["R"]), lip=True, engine=e)
+                T=float(e["T_e"]), R=float(e["R"]), lip=True, ramp="chamber", engine=e)
 
 
 def table(p_amb=10.0):
