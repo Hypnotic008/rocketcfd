@@ -93,7 +93,8 @@ def main(argv=None):
                          "ones [s] (default: one ramp time, so they light as the sea-level engines reach full "
                          "thrust; 0: all six together). Real timings are longer; this model compresses them")
     ap.add_argument("--time", type=float, default=0.15, help="physical time to simulate [s]")
-    ap.add_argument("--cfl", type=float, default=0.6)
+    ap.add_argument("--cfl", type=float, default=0.6,
+                    help="0.8 is checked (docs/GPU_RUNS.md): ~27 %% fewer steps, loads within 1 %%")
     ap.add_argument("--snapshots", type=int, default=0)
     ap.add_argument("--snap-volume", type=int, default=0)
     ap.add_argument("--probes", action="store_true")

@@ -4,6 +4,11 @@ Most of today's films and analyses need data only a GPU run produces. These are 
 order of value for a 6 GB card. Each one is resumable: if it stops, rerun the same command with
 `--resume`.
 
+**New runs: `--cfl 0.8`.** It cuts the step count ~27 %. Checked two ways: the jet-into-thin-air
+test at CFL 0.8 (no negative densities, `tests/jet_vacuum.py 0.8`), and a coarse hot staging run to
+1.8 ms at 0.6 and 0.8. In that run the ship force matched to 0.2 %, the booster force to 0.8 % and
+the peak plate pressure to 1.6 %. The default stays 0.6, so a resumed run is unchanged.
+
 ## 1. Hot staging v4: the main run (running now)
 
 Two-species gas, the jet time-step fix, flaps the right way round.
@@ -46,7 +51,7 @@ python ../catchsim/viz3d/tools/hotstage_export.py results/hot_staging_v4
 Five frozen gaps; each starts from the previous gap's flow.
 
 ```bash
-python cases/hot_staging_separation.py --gaps 0 1 2 4 8 --first-time 0.03 --segment 0.015 --out results/separation -- --h 0.4 --ring-h 0.06 --wall-h 0.035 --vac-delay 0.0
+python cases/hot_staging_separation.py --gaps 0 1 2 4 8 --first-time 0.03 --segment 0.015 --out results/separation -- --h 0.4 --ring-h 0.06 --wall-h 0.035 --vac-delay 0.0 --cfl 0.8
 ```
 
 It writes `results/separation/separation.png`, which the app shows on the Separation tab. To feed
@@ -59,7 +64,7 @@ python ../catchsim/viz3d/tools/hotstage_export.py results/hot_staging_v4 --separ
 ## 3. Single gas versus two-species, side by side (optional, ~5 h)
 
 ```bash
-python cases/hot_staging.py --h 0.4 --ring-h 0.06 --wall-h 0.035 --vac-delay 0.02 --time 0.05 --snapshots 125 --snap-volume 2 --single-gas --out results/hot_staging_single
+python cases/hot_staging.py --h 0.4 --ring-h 0.06 --wall-h 0.035 --vac-delay 0.02 --time 0.05 --snapshots 125 --snap-volume 2 --cfl 0.8 --single-gas --out results/hot_staging_single
 ```
 
 ```bash
@@ -106,7 +111,7 @@ The comparison the literature points to (closed versus open interstage, Bisht's 
 thesis): the V3 open truss against the earlier vented ring, same grid and engines.
 
 ```bash
-python cases/hot_staging.py --ring vented --h 0.4 --ring-h 0.06 --wall-h 0.035 --vac-delay 0.02 --time 0.05 --snapshots 125 --snap-volume 2 --out results/hot_staging_vented
+python cases/hot_staging.py --ring vented --h 0.4 --ring-h 0.06 --wall-h 0.035 --vac-delay 0.02 --cfl 0.8 --time 0.05 --snapshots 125 --snap-volume 2 --out results/hot_staging_vented
 ```
 
 ```bash
