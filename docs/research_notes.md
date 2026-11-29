@@ -59,7 +59,10 @@ launch-abort work:
   - 3-D trajectory with bank reversals and range targeting;
   - pitch dynamics with PID flap control (`--pitch`), flown in the film;
   - Earth's rotation (`--rotate`, Coriolis and centrifugal terms; entry latitude and heading);
-  - a target point (`--target LAT LON`): heading-error bank reversals, Shuttle-style.
+  - a target point (`--target LAT LON`): heading-error bank reversals, Shuttle-style;
+  - dispersions (`--dispersions N`): range error comes from lift-to-drag, not density.
+- **Next (guidance):** a predictor-corrector that re-plans the bank magnitude in flight (Lu's
+  FNPEG, 2014) to close the ~100 km range error the dispersions show.
 - **Next:**
   - fill the CFD aero table on the GPU;
 

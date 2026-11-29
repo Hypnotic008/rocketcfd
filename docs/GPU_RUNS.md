@@ -125,7 +125,7 @@ python -m rocketcfd.cinematic results/hot_staging_v4 --mode hotstage --compare r
 ## 7. Re-entry over the rotating Earth, to a target (CPU, seconds)
 
 ```bash
-python -m rocketcfd.reentry --rotate --target -3 36 --film --out results/reentry_orbit_target
+python -m rocketcfd.reentry --rotate --target -3 36 --film --dispersions 50 --out results/reentry_orbit_target
 ```
 
 ```bash

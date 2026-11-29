@@ -1139,6 +1139,11 @@ python -m rocketcfd.reentry --cfd-table results/reentry_table/reentry_aero.csv -
      heading error inside a deadband (10° at entry speed, narrowing as the ship slows), and the
      bank magnitude closes the range. Over the rotating Earth from the equator to 3° S 36° E,
      about 4000 km, it ends 2 km from the target at 20 km altitude.
+   - `--dispersions N` flies it N times with density (15 %), lift (10 %), drag (5 %) and mass (3 %)
+     dispersed and the bank held (`reentry_dispersions.png`). With 30 flights, crossrange stays
+     within ±15 km, so the heading reversals work. Downrange spreads ~450 km (median miss 100 km),
+     almost all from lift-to-drag: +120 km per +10 % L/D, ~1 km per +10 % density. Next: re-plan
+     the bank magnitude in flight (predictor-corrector) to close the range.
 4. **Tile heating by area.** Done as engineering factors (`surface_heating(hot_spots=True)`,
    the default): gap heating along the flap hinges (2.5× within 0.8 m, from Shuttle elevon-cove
    and gap data), crossflow spilling over the belly's edges, and leeward vortex reattachment.

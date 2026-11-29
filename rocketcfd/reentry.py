@@ -224,6 +224,9 @@ class EntryConfig:
     lon0: float = 0.0             # entry longitude [deg]
     target: tuple = None          # (lat, lon) [deg] to fly to: bank reversals on the heading error
     heading_deadband: float = 10.0  # target: heading-error deadband at entry speed [deg] (to 1/4 when slow)
+    rho_scale: float = 1.0        # dispersions: air density x this
+    cl_scale: float = 1.0         # ... lift coefficient x this
+    cd_scale: float = 1.0         # ... drag coefficient x this
     gamma0: float = -1.2          # flight-path angle [deg]
     mass: float = 1.4e5           # ship at entry [kg] (V3 dry mass + landing propellant: a guess)
     aoa: float = 65.0             # belly-first angle of attack [deg]
@@ -315,6 +318,73 @@ def target_point(cfg: EntryConfig, target, lo=0.0, hi=120.0, tol_km=5.0, verbose
     la, lo_ = np.radians(res["lat"][-1]), np.radians(res["lon"][-1])
     miss = distance(la, lo_, *np.radians(target)) / 1e3
     return mid, res, miss
+
+
+def dispersions(cfg: EntryConfig, n=40, seed=1, sig_rho=0.15, sig_cl=0.10, sig_cd=0.05, sig_m=0.03, verbose=True):
+    """Monte Carlo of the entry with the bank fixed at cfg.bank: density, lift, drag and mass
+    scaled by normal factors (1-sigma as given). Returns rows (rho, cl, cd, m, end lat, end lon,
+    peak heating W/cm^2, peak load g, downrange km)."""
+    import dataclasses
+    rng = np.random.default_rng(seed)
+    rows = []
+    for i in range(n):
+        f = 1.0 + rng.standard_normal(4) * np.array([sig_rho, sig_cl, sig_cd, sig_m])
+        c = dataclasses.replace(cfg, rho_scale=f[0], cl_scale=f[1], cd_scale=f[2], mass=cfg.mass * f[3])
+        r = fly(c, verbose=False)
+        rows.append((*f, r["lat"][-1], r["lon"][-1], r["q_stag"].max() / 1e4, r["nload"].max(), r["s"][-1] / 1e3))
+        if verbose:
+            print(f"  {i + 1:3d}/{n}: density x{f[0]:.2f} lift x{f[1]:.2f} drag x{f[2]:.2f} mass x{f[3]:.2f} -> "
+                  f"{r['lat'][-1]:6.2f}, {r['lon'][-1]:6.2f}  peak {rows[-1][6]:4.0f} W/cm^2", flush=True)
+    return np.array(rows)
+
+
+def dispersion_report(cfg, rows, out):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    tg = cfg.target
+    ref = tg if tg else (float(np.median(rows[:, 4])), float(np.median(rows[:, 5])))
+    la, lo = np.radians(rows[:, 4]), np.radians(rows[:, 5])
+    miss = distance(la, lo, *np.radians(ref)) / 1e3
+    # east / north offsets from the reference point [km]
+    de = R_E * (lo - np.radians(ref[1])) * np.cos(np.radians(ref[0])) / 1e3
+    dn = R_E * (la - np.radians(ref[0])) / 1e3
+    summ = dict(n=len(rows), reference=list(ref), target=bool(tg), miss_km_median=float(np.median(miss)),
+                miss_km_p90=float(np.quantile(miss, 0.9)), miss_km_max=float(miss.max()),
+                peak_heating_W_cm2=[float(rows[:, 6].min()), float(np.median(rows[:, 6])), float(rows[:, 6].max())],
+                peak_load_g=[float(rows[:, 7].min()), float(np.median(rows[:, 7])), float(rows[:, 7].max())],
+                range_spread_km=float(rows[:, 8].max() - rows[:, 8].min()),
+                range_vs_density_km_per_10pct=float(np.polyfit(rows[:, 0], rows[:, 8], 1)[0] * 0.1),
+                range_vs_lift_drag_km_per_10pct=float(np.polyfit(rows[:, 1] / rows[:, 2], rows[:, 8], 1)[0] * 0.1),
+                crossrange_spread_km=float(np.ptp(dn)))
+    with open(os.path.join(out, "reentry_dispersions.json"), "w") as fh:
+        json.dump(summ, fh, indent=1)
+    np.savetxt(os.path.join(out, "reentry_dispersions.csv"), rows, delimiter=",", fmt="%.5f",
+               header="rho_scale,cl_scale,cd_scale,mass_scale,end_lat,end_lon,peak_q_W_cm2,peak_load_g,downrange_km",
+               comments="")
+    MUTED, GRID = "#666666", "#e8e8e8"
+    plt.rcParams.update({"font.size": 10, "axes.spines.top": False, "axes.spines.right": False, "axes.grid": True,
+                         "grid.color": GRID, "axes.edgecolor": GRID, "axes.labelcolor": MUTED,
+                         "xtick.color": MUTED, "ytick.color": MUTED, "axes.titleweight": "bold",
+                         "axes.titlelocation": "left"})
+    fig, ax = plt.subplots(1, 3, figsize=(16, 4.8))
+    sc = ax[0].scatter(de, dn, c=rows[:, 0], cmap="viridis", s=22)
+    ax[0].plot([0], [0], "x", color="#f47230", ms=10, mew=2.5)
+    ax[0].set_aspect("equal", adjustable="datalim")
+    ax[0].set_title("End points [km east / north of the " + ("target" if tg else "median") + "]")
+    fig.colorbar(sc, ax=ax[0], label="density factor")
+    ax[1].scatter(rows[:, 1] / rows[:, 2], rows[:, 8], color="#257de0", s=18)
+    ax[1].set_xlabel("lift / drag factor")
+    ax[1].set_title("Downrange [km] vs lift-to-drag (density matters little)")
+    ax[2].scatter(rows[:, 1] / rows[:, 2], rows[:, 6], color="#f47230", s=18)
+    ax[2].set_xlabel("lift / drag factor")
+    ax[2].set_title("Peak belly heating [W/cm²]")
+    fig.suptitle(f"Entry dispersions, {len(rows)} flights, bank {cfg.bank:.0f}° held (no range re-planning): "
+                 f"miss median {summ['miss_km_median']:.0f} km, 90 % within {summ['miss_km_p90']:.0f} km",
+                 x=0.01, ha="left", fontweight="bold")
+    fig.tight_layout()
+    fig.savefig(os.path.join(out, "reentry_dispersions.png"), dpi=150)
+    return summ
 
 
 def target_range(cfg: EntryConfig, range_km, lo=0.0, hi=120.0, tol_km=5.0, verbose=True):
@@ -433,6 +503,7 @@ def fly(cfg: EntryConfig, aero_mach=(30.0, 20.0, 15.0, 10.0, 7.0, 5.0, 3.0), ver
     def deriv(y, sig):
         h_, lon_, lat_, V_, g_, psi_ = y[:6]
         T_, p_, rho_, a_, lam_ = atmosphere_hi(max(h_, 0.0))
+        rho_ = rho_ * cfg.rho_scale
         qd_ = 0.5 * rho_ * V_ * V_
         Cm_ = 0.0
         if PT is not None:
@@ -440,8 +511,8 @@ def fly(cfg: EntryConfig, aero_mach=(30.0, 20.0, 15.0, 10.0, 7.0, 5.0, 3.0), ver
             c_ = dict(CD=CD_, CL=CL_)
         else:
             c_ = aero(V_ / a_, lam_ / L_ref)
-        D_ = qd_ * S_ref * c_["CD"]
-        L_ = qd_ * S_ref * c_["CL"]
+        D_ = qd_ * S_ref * c_["CD"] * cfg.cd_scale
+        L_ = qd_ * S_ref * c_["CL"] * cfg.cl_scale
         r_ = R_E + h_
         gr = MU_E / r_ ** 2
         cg = np.cos(g_)
@@ -926,6 +997,8 @@ def main(argv=None):
     ap.add_argument("--lon0", type=float, default=d.lon0, help="entry longitude [deg]")
     ap.add_argument("--target", type=float, nargs=2, default=None, metavar=("LAT", "LON"),
                     help="fly to this point [deg]: heading-error bank reversals, bank magnitude found (replaces --bank)")
+    ap.add_argument("--dispersions", type=int, default=0, metavar="N",
+                    help="also N flights with density / lift / drag / mass dispersed (reentry_dispersions.png)")
     ap.add_argument("--film", action="store_true", help="also make reentry_film.mp4 (a minute or two)")
     ap.add_argument("--film-seconds", type=float, default=24.0)
     ap.add_argument("--out", default="results/reentry_orbit")
@@ -967,6 +1040,13 @@ def main(argv=None):
         picture(res, os.path.join(a.out, "reentry_tiles.png"))
     except Exception as e:                                   # noqa: BLE001
         print("picture skipped:", e)
+    if a.dispersions:
+        print(f"{a.dispersions} dispersed flights (density 15 %, lift 10 %, drag 5 %, mass 3 %, 1-sigma)")
+        ds = dispersion_report(cfg, dispersions(cfg, a.dispersions), a.out)
+        print(f"dispersions: miss median {ds['miss_km_median']:.0f} km, 90 % within {ds['miss_km_p90']:.0f} km; "
+              f"peak heating {ds['peak_heating_W_cm2'][0]:.0f}-{ds['peak_heating_W_cm2'][2]:.0f} W/cm^2; "
+              f"{ds['range_vs_lift_drag_km_per_10pct']:+.0f} km of range per +10 % L/D, "
+              f"{ds['range_vs_density_km_per_10pct']:+.0f} km per +10 % density")
     if a.film:
         film(res, os.path.join(a.out, "reentry_film.mp4"), seconds=a.film_seconds,
              progress=lambda i, n: print(f"frame {i}/{n}", flush=True) if i % 60 == 0 or i == n else None)
