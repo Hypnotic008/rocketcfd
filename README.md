@@ -785,7 +785,6 @@ truss tubes. The flow comes from the ship's nose, with time-accurate explicit st
     pointing inward, bent over the dome), under the RVacs.
   - Sizes are `StarshipParams.plate_*` (estimates from photos); `apex_disc=False` drops the disc.
   - Plan view: [docs/media/hotstage_plates_plan.png](docs/media/hotstage_plates_plan.png).
-- `--ring vented` gives the earlier ring with straight struts.
 
 **Engine cant and separation.** Two options cover the dome-protection gimbal you can see on
 the flights, with the sea-level engines swung outward at ignition and back as the ship pulls away:

@@ -5,8 +5,7 @@ movies and probes.
 
 Geometry: rocketcfd.vehicles.super_heavy (booster) + starship (ship, hot stage), approximate
 public dimensions. --ring v3 (default): the V3 hot stage of the photos, a zig-zag truss of round
-tubes between two rings, and the "flower" of protection plates on the forward dome (a centre
-plate and a ring of seven). --ring vented: the earlier ring with straight struts. Ascent: the flow
+tubes between two rings, and the "flower" of protection plates on the forward dome. Ascent: the flow
 comes from the ship's nose (-x). Inviscid.
 
 Data: gas pressure and temperature next to the dome, each plate, the truss and the ship's aft
@@ -31,7 +30,7 @@ def main(argv=None):
     ap.add_argument("--alt", type=float, default=65000.0, help="altitude [m]")
     ap.add_argument("--aoa", type=float, default=0.0, help="angle of attack [deg]")
     ap.add_argument("--h", type=float, default=0.5, help="cell size near the stack [m]")
-    ap.add_argument("--ring", default="v3", choices=["v3", "vented"], help="hot-stage geometry")
+    ap.add_argument("--ring", default="v3", choices=["v3"], help=argparse.SUPPRESS)   # the V3 hot stage only
     ap.add_argument("--fins", default="cad_filled", choices=["cad_filled", "none"],
                     help="booster grid fins (CatchSim's CAD, solid: the lattice is far below the grid here) and "
                          "their pods, ~4-7 m below the hot stage; 'none': the bare booster tube")

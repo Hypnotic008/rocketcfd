@@ -243,8 +243,6 @@ def _hs_fields():
         Field("alt", "Altitude [m]", "float", 65000.0, "Staging altitude (~65 km on the V2 / V3 flights).", G1,
               lo=0, hi=90000, step=1000, decimals=0),
         Field("aoa", "Angle of attack [deg]", "float", 0.0, "", G1, lo=0, hi=20, step=1, advanced=True),
-        Field("ring", "Hot stage", "choice", "v3", "v3: the V3 truss of round tubes and the dome's protection "
-              "plates (photos). vented: the earlier ring with straight struts.", G2, choices=["v3", "vented"]),
         Field("fins", "Booster grid fins", "choice", "cad_filled", "CatchSim's grid-fin CAD (solid at these grid "
               "sizes) and their pods, 4-7 m below the hot stage. none: the bare booster tube.", G2,
               choices=["cad_filled", "none"]),

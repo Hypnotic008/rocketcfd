@@ -87,7 +87,7 @@ def _ship_panels(flaps=(0.0, 0.0, 0.0, 0.0), h=0.2, verbose=False):
     plus the mesh (verts, faces) for pictures. Ship frame: x from the aft end, belly toward -y."""
     from skimage.measure import marching_cubes
     from .vehicles.starship import StarshipParams, starship_sdf
-    S = StarshipParams(x_aft=0.0, flap_deflection=tuple(flaps), ring_style="vented")
+    S = StarshipParams(x_aft=0.0, flap_deflection=tuple(flaps))
     lo = np.array([-0.5, -10.5, -10.5])
     hi = np.array([S.x_nose + 0.5, 10.5, 10.5])
     ax = [np.arange(lo[d], hi[d] + h, h) for d in range(3)]

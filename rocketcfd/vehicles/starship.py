@@ -1,4 +1,4 @@
-"""Starship (upper stage) and the vented hot-staging interstage, for the hot-staging case.
+"""Starship (upper stage) and the V3 hot stage, for the hot-staging case.
 
 Approximate public dimensions (not measured; good enough for plume / interstage flow pictures
 and first-order loads): 9 m diameter, ~52 m tall, tangent-ogive nose, two aft and two forward
@@ -56,7 +56,7 @@ class StarshipParams:
     # V3 hot-stage truss (photos: a zig-zag of round tubes between two rings, the forward dome
     # inside it): `truss_nodes` tube joints on the lower ring, as many on the upper ring half a
     # pitch round, each lower joint the apex of a V. Estimates from pictures, not drawings.
-    ring_style: str = "v3_truss"       # 'v3_truss' | 'vented' (the earlier straight-strut ring)
+    ring_style: str = "v3_truss"       # 'vented' (the old straight-strut ring) only to read pre-V3 runs
     truss_nodes: int = 20
     truss_tube_radius: float = 0.12
     truss_band: float = 0.35           # height of the lower and upper rings

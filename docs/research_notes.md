@@ -17,11 +17,6 @@ for what to do next. Sources are listed at the end.
   - **Done here:** `cases/hot_staging_separation.py`, a quasi-steady ladder of frozen gaps, each
     started from the previous gap's flow (`--init-from`), with the forces feeding a 1-DOF
     separation. CatchSim's prologue can fly the resulting gap(t).
-- **Closed versus open interstage.** An IIT Hyderabad thesis (Bisht) simulates closed and open
-  interstages with rhoCentralFoam. It is the closest published analogue to the V3 hot stage's open
-  truss.
-  - **Ready to run:** `--ring vented` versus `--ring v3` (docs/GPU_RUNS.md, run 6), compared with
-    `hotstage compare` and the split-screen film.
 - **Validation data.** NASA's OVERFLOW report on underexpanded jets hitting flat plates has
   cold-plume data. Our `tests/jet_impingement.py` (0.957 of the pitot pressure) is the same kind
   of check.
