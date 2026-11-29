@@ -94,7 +94,9 @@ class ReentryPage(QtWidgets.QWidget):
                 ("Flap authority table", ["--flap-authority"], "results/reentry_orbit", False),
                 ("Nominal entry + film", ["--film"], "results/reentry_orbit", False),
                 ("Land at 2500 km", ["--target-range", "2500"], "results/reentry_orbit_2500km", False),
-                ("Flaps fly the pitch (65 to 50 deg)", ["--pitch", "--aoa-final", "50"], "results/reentry_orbit_pitch", False)]
+                ("Flaps fly the pitch (65 to 50 deg)", ["--pitch", "--aoa-final", "50"], "results/reentry_orbit_pitch", False),
+                ("Rotating Earth, fly to 3 S 36 E", ["--rotate", "--target", "-3", "36"], "results/reentry_orbit_target",
+                 False)]
         for k, (name, args, out, primary) in enumerate(runs):
             b = QtWidgets.QPushButton(name)
             if primary:
@@ -194,4 +196,7 @@ class ReentryPage(QtWidgets.QWidget):
             f"{j.get('x_cp_m', float('nan')):.1f} m from the aft end (the centre of mass must sit there to trim). "
             + (f"{j['bank_reversals']} bank reversal(s), ending {abs(j.get('crossrange_km', 0)):.1f} km off the ground "
                f"track. " if "bank_reversals" in j else "") +
+            (f"Flew to {j['target_deg'][0]:.2f}, {j['target_deg'][1]:.2f}: ended {j['miss_km']:.1f} km from it. "
+             if "miss_km" in j else "") +
+            ("Rotating Earth. " if j.get("earth_rotation") else "") +
             "Heating is a correlation: read it as +/-30 %.")
