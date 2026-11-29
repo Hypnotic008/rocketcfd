@@ -96,6 +96,9 @@ class ReentryPage(QtWidgets.QWidget):
                 ("Land at 2500 km", ["--target-range", "2500"], "results/reentry_orbit_2500km", False),
                 ("Flaps fly the pitch (65 to 50 deg)", ["--pitch", "--aoa-final", "50"], "results/reentry_orbit_pitch", False),
                 ("Rotating Earth, fly to 3 S 36 E", ["--rotate", "--target", "-3", "36"], "results/reentry_orbit_target",
+                 False),
+                ("Guided to 3 S 36 E, 30 dispersed flights", ["--rotate", "--target", "-3", "36", "--guidance", "replan",
+                                                             "--dispersions", "30"], "results/reentry_orbit_guided",
                  False)]
         for k, (name, args, out, primary) in enumerate(runs):
             b = QtWidgets.QPushButton(name)
@@ -144,6 +147,7 @@ class ReentryPage(QtWidgets.QWidget):
         self.tabs = QtWidgets.QTabWidget()
         self.views = {}
         for key, title in (("reentry_trajectory.png", "Trajectory and heating"), ("reentry_tiles.png", "Tile temperatures"),
+                           ("reentry_dispersions.png", "Dispersions"),
                            ("reentry_pitch.png", "Pitch control")):
             v = ImageView()
             self.views[key] = v

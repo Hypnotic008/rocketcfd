@@ -92,6 +92,18 @@ def main(verbose=True):
     ok &= miss < 10.0
     if verbose:
         print(f"target point 4000 km downrange, rotating Earth: ends {miss:.1f} km from it")
+    # predictor-corrector over a dispersed atmosphere and aerodynamics (denser air, less lift, more
+    # drag, heavier than the guidance believes): the re-planned bank still reaches the target
+    import dataclasses
+    cg = R.EntryConfig(rotate=True, heading0=aim, v0=R.entry_speed(7820.0, 0.0, aim), target=tg, bank=53.0,
+                       panel_h=0.4, guidance="replan")
+    rg = R.fly(dataclasses.replace(cg, rho_scale=1.15, cl_scale=0.9, cd_scale=1.05, mass=cg.mass * 1.03,
+                                   model_mass=cg.mass), verbose=False)
+    miss_g = float(R.distance(*np.radians([rg["lat"][-1], rg["lon"][-1]]), *np.radians(tg)) / 1e3)
+    ok &= miss_g < 10.0
+    if verbose:
+        print(f"re-planned bank, dispersed (density +15 %, lift -10 %, drag +5 %, mass +3 %): ends {miss_g:.1f} km "
+              f"from the target")
     return bool(ok), (e1, e2, e3, hk, Tk)
 
 

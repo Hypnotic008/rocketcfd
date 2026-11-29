@@ -224,6 +224,9 @@ class EntryConfig:
     lon0: float = 0.0             # entry longitude [deg]
     target: tuple = None          # (lat, lon) [deg] to fly to: bank reversals on the heading error
     heading_deadband: float = 10.0  # target: heading-error deadband at entry speed [deg] (to 1/4 when slow)
+    guidance: str = "constant"    # with a target: 'constant' bank magnitude, or 'replan' it in flight
+    replan_s: float = 30.0        # replan: how often [s] (predictor-corrector on the range to go)
+    model_mass: float = None      # replan: the mass the guidance believes (None: the true mass)
     rho_scale: float = 1.0        # dispersions: air density x this
     cl_scale: float = 1.0         # ... lift coefficient x this
     cd_scale: float = 1.0         # ... drag coefficient x this
@@ -329,7 +332,8 @@ def dispersions(cfg: EntryConfig, n=40, seed=1, sig_rho=0.15, sig_cl=0.10, sig_c
     rows = []
     for i in range(n):
         f = 1.0 + rng.standard_normal(4) * np.array([sig_rho, sig_cl, sig_cd, sig_m])
-        c = dataclasses.replace(cfg, rho_scale=f[0], cl_scale=f[1], cd_scale=f[2], mass=cfg.mass * f[3])
+        c = dataclasses.replace(cfg, rho_scale=f[0], cl_scale=f[1], cd_scale=f[2], mass=cfg.mass * f[3],
+                                model_mass=cfg.mass)
         r = fly(c, verbose=False)
         rows.append((*f, r["lat"][-1], r["lon"][-1], r["q_stag"].max() / 1e4, r["nload"].max(), r["s"][-1] / 1e3))
         if verbose:
@@ -379,7 +383,9 @@ def dispersion_report(cfg, rows, out):
     ax[2].scatter(rows[:, 1] / rows[:, 2], rows[:, 6], color="#f47230", s=18)
     ax[2].set_xlabel("lift / drag factor")
     ax[2].set_title("Peak belly heating [W/cm²]")
-    fig.suptitle(f"Entry dispersions, {len(rows)} flights, bank {cfg.bank:.0f}° held (no range re-planning): "
+    how = (f"bank re-planned every {cfg.replan_s:.0f} s" if cfg.guidance == "replan" and cfg.target
+           else f"bank {cfg.bank:.0f}° held (no range re-planning)")
+    fig.suptitle(f"Entry dispersions, {len(rows)} flights, {how}: "
                  f"miss median {summ['miss_km_median']:.0f} km, 90 % within {summ['miss_km_p90']:.0f} km",
                  x=0.01, ha="left", fontweight="bold")
     fig.tight_layout()
@@ -441,7 +447,7 @@ def pitch_table(alpha0, flap_mid, h=0.3, alphas=np.arange(30.0, 91.0, 5.0), fold
     return dict(x_cg=x_cg, interp=ints, alphas=alphas, folds=folds)
 
 
-def fly(cfg: EntryConfig, aero_mach=(30.0, 20.0, 15.0, 10.0, 7.0, 5.0, 3.0), verbose=True):
+def fly(cfg: EntryConfig, aero_mach=(30.0, 20.0, 15.0, 10.0, 7.0, 5.0, 3.0), verbose=True, start=None):
     """Integrate the entry; returns dict of time histories and the aerodynamic tables used."""
     flaps = tuple(cfg.flaps) if cfg.flaps is not None else (0.0, 0.0, 0.0, 0.0)
     pan = ship_panels(flaps, h=cfg.panel_h, verbose=verbose)
@@ -564,14 +570,62 @@ def fly(cfg: EntryConfig, aero_mach=(30.0, 20.0, 15.0, 10.0, 7.0, 5.0, 3.0), ver
     sign = 1.0
     if cfg.target is not None:                          # first bank turns toward the target
         sign = -1.0 if (y[5] - bearing(y[2], y[1], *np.radians(cfg.target)) + np.pi) % (2 * np.pi) - np.pi > 0 else 1.0
+    if start is not None:                               # a prediction from a state part-way down
+        y[:6] = start["y"][:6]
+        t, sign = start["t"], start["sign"]
+    bank_mag = cfg.bank
+    t_plan = t
+    import dataclasses as _dc
+
+    est = dict(kL=1.0, kD=1.0)               # guidance's estimate of (true / model) lift and drag
+
+    def predict(b, y_, t_, sign_):
+        # range to go [km] at the end if the bank magnitude were b from here on (coarse step, no
+        # pitch dynamics, no re-planning)
+        # the guidance's own model: nominal air and aerodynamics, the mass it believes; the
+        # dispersions only show through the state it starts from at each re-plan
+        c_ = _dc.replace(cfg, bank=b, dt=4.0, guidance="constant", pitch=False, rho_scale=1.0,
+                         cl_scale=est["kL"], cd_scale=est["kD"], mass=cfg.model_mass or cfg.mass)
+        return range_to_go(fly(c_, aero_mach, verbose=False, start=dict(y=y_.copy(), t=t_, sign=sign_)),
+                           cfg.target)[0]
     n_rev = 0
     out = {k: [] for k in ("t", "h", "V", "gamma", "s", "cross", "lat", "lon", "psi", "bank", "M", "q", "Kn", "Re", "CD", "CL", "nload",
                            "q_stag", "T_stag", "regime", "alpha", "alpha_cmd", "flap_aft", "flap_fwd")}
     while y[0] > cfg.h_end and t < 4000.0:
         h, V = y[0], y[3]
         down, cross = track(y[1], y[2])
+        # predictor-corrector: every replan_s, the bank magnitude that zeroes the predicted range to go
+        if (cfg.guidance == "replan" and cfg.target is not None and h > cfg.bank_end_h + 5e3
+                and t >= t_plan and start is None):
+            t_plan = t + cfg.replan_s
+            # the accelerometers give the true lift and drag accelerations; the model's at this
+            # state (nominal air, nominal mass) gives what they should be: a filtered ratio of the
+            # two scales the predictor's aerodynamics (what FNPEG-type guidance does)
+            _, st_true = deriv(y, sign * np.radians(bank_mag))
+            if st_true["qd"] > 50.0:
+                rho_nom = atmosphere_hi(max(y[0], 0.0))[2]
+                qn = 0.5 * rho_nom * y[3] ** 2 * S_ref
+                m_true, m_mod = cfg.mass, (cfg.model_mass or cfg.mass)
+                aD = (st_true["D"] / m_true) / (qn * st_true["c"]["CD"] / m_mod)
+                aL = (st_true["L"] / m_true) / (qn * st_true["c"]["CL"] / m_mod)
+                est["kD"] += 0.6 * (aD - est["kD"])
+                est["kL"] += 0.6 * (aL - est["kL"])
+            lo_, hi_ = 0.0, 100.0
+            g_lo, g_hi = predict(lo_, y, t, sign), predict(hi_, y, t, sign)
+            if g_lo > 0:                                    # short even lift-up: fly lift-up
+                bank_mag = lo_
+            elif g_hi < 0:                                  # long even at 100 deg
+                bank_mag = hi_
+            else:
+                for _ in range(7):
+                    mid = 0.5 * (lo_ + hi_)
+                    if predict(mid, y, t, sign) < 0:
+                        lo_ = mid
+                    else:
+                        hi_ = mid
+                bank_mag = 0.5 * (lo_ + hi_)
         # bank reversal: when the crossrange is past the deadband on the side the bank is driving it
-        if cfg.reversals and cfg.bank and h > cfg.bank_end_h and cfg.target is not None:
+        if cfg.reversals and bank_mag and h > cfg.bank_end_h and cfg.target is not None:
             # flying to a point: reverse when the heading error to the target leaves the deadband on
             # the side the bank is turning it (sigma > 0 turns clockwise, the error grows)
             dpsi = (y[5] - bearing(y[2], y[1], *np.radians(cfg.target)) + np.pi) % (2 * np.pi) - np.pi
@@ -584,7 +638,7 @@ def fly(cfg: EntryConfig, aero_mach=(30.0, 20.0, 15.0, 10.0, 7.0, 5.0, 3.0), ver
             if (sign > 0 and cross < -db) or (sign < 0 and cross > db):
                 sign = -sign
                 n_rev += 1
-        sig = sign * np.radians(cfg.bank) if h > cfg.bank_end_h else 0.0
+        sig = sign * np.radians(bank_mag) if h > cfg.bank_end_h else 0.0
         dy, st = deriv(y, sig)
         T, rho, a, lam, c, qd = st["T"], st["rho"], st["a"], st["lam"], st["c"], st["qd"]
         M = V / a
@@ -997,6 +1051,9 @@ def main(argv=None):
     ap.add_argument("--lon0", type=float, default=d.lon0, help="entry longitude [deg]")
     ap.add_argument("--target", type=float, nargs=2, default=None, metavar=("LAT", "LON"),
                     help="fly to this point [deg]: heading-error bank reversals, bank magnitude found (replaces --bank)")
+    ap.add_argument("--guidance", choices=["constant", "replan"], default="constant",
+                    help="with --target: hold the bank magnitude, or re-plan it every 30 s (predictor-corrector "
+                         "with lift / drag estimated from the accelerations)")
     ap.add_argument("--dispersions", type=int, default=0, metavar="N",
                     help="also N flights with density / lift / drag / mass dispersed (reentry_dispersions.png)")
     ap.add_argument("--film", action="store_true", help="also make reentry_film.mp4 (a minute or two)")
@@ -1019,7 +1076,7 @@ def main(argv=None):
     if a.target:
         import dataclasses
         b, _, miss = target_point(cfg, a.target)
-        cfg = dataclasses.replace(cfg, bank=b, target=tuple(a.target))
+        cfg = dataclasses.replace(cfg, bank=b, target=tuple(a.target), guidance=a.guidance)
         print(f"bank {b:.1f} deg flies to {a.target[0]:.2f}, {a.target[1]:.2f}: ends {miss:.1f} km from it "
               f"(at {cfg.h_end / 1e3:.0f} km altitude)")
         if miss > 25.0:
@@ -1041,7 +1098,8 @@ def main(argv=None):
     except Exception as e:                                   # noqa: BLE001
         print("picture skipped:", e)
     if a.dispersions:
-        print(f"{a.dispersions} dispersed flights (density 15 %, lift 10 %, drag 5 %, mass 3 %, 1-sigma)")
+        print(f"{a.dispersions} dispersed flights (density 15 %, lift 10 %, drag 5 %, mass 3 %, 1-sigma; "
+              f"guidance: {cfg.guidance})")
         ds = dispersion_report(cfg, dispersions(cfg, a.dispersions), a.out)
         print(f"dispersions: miss median {ds['miss_km_median']:.0f} km, 90 % within {ds['miss_km_p90']:.0f} km; "
               f"peak heating {ds['peak_heating_W_cm2'][0]:.0f}-{ds['peak_heating_W_cm2'][2]:.0f} W/cm^2; "
