@@ -1,0 +1,96 @@
+# GPU runs for the new features (Nov 29)
+
+Most of today's films and analyses need data only a GPU run produces. These are the runs, in
+order of value for a 6 GB card. Each one is resumable: if it stops, rerun the same command with
+`--resume`.
+
+## 1. Hot staging v4: the main run (running now)
+
+Two-species gas, the jet time-step fix, flaps the right way round.
+
+```bash
+python cases/hot_staging.py --h 0.4 --ring-h 0.06 --wall-h 0.035 --vac-delay 0.02 --time 0.08 --probes --snapshots 200 --snap-volume 2 --out results/hot_staging_v4
+```
+
+When it finishes, the films. The app's Hot staging page has all of these in its film list.
+
+```bash
+python -m rocketcfd.hotstage report results/hot_staging_v4
+```
+
+```bash
+python -m rocketcfd.cinematic results/hot_staging_v4 --mode hotstage --plume lava --tween 3
+```
+
+```bash
+python -m rocketcfd.cinematic results/hot_staging_v4 --mode hotstage --plume streams --tween 3
+```
+
+```bash
+python -m rocketcfd.cinematic results/hot_staging_v4 --mode hotstage --plume air --camera stack --tween 3
+```
+
+```bash
+python -m rocketcfd.cinematic results/hot_staging_v4 --mode hotstage --plume glow --camera outside --tween 3
+```
+
+For CatchSim, export the run, then re-render its video:
+
+```bash
+python ../catchsim/viz3d/tools/hotstage_export.py results/hot_staging_v4 --out ../catchsim/viz3d/data/hotstage.json
+```
+
+## 2. Separation ladder (~6-8 h)
+
+Five frozen gaps; each starts from the previous gap's flow.
+
+```bash
+python cases/hot_staging_separation.py --gaps 0 1 2 4 8 --first-time 0.03 --segment 0.015 --out results/separation -- --h 0.4 --ring-h 0.06 --wall-h 0.035 --vac-delay 0.0
+```
+
+It writes `results/separation/separation.png`, which the app shows on the Separation tab. To feed
+the separation curve into CatchSim's prologue:
+
+```bash
+python ../catchsim/viz3d/tools/hotstage_export.py results/hot_staging_v4 --separation results/separation --out ../catchsim/viz3d/data/hotstage.json
+```
+
+## 3. Single gas versus two-species, side by side (optional, ~5 h)
+
+```bash
+python cases/hot_staging.py --h 0.4 --ring-h 0.06 --wall-h 0.035 --vac-delay 0.02 --time 0.05 --snapshots 125 --snap-volume 2 --single-gas --out results/hot_staging_single
+```
+
+```bash
+python -m rocketcfd.cinematic results/hot_staging_v4 --mode hotstage --compare results/hot_staging_single --labels "two-species gas" "single gas (exhaust as air)" --plume lava
+```
+
+## 4. Booster LES for the clean air film (~1-3 h)
+
+```bash
+python cases/super_heavy_descent.py --h 0.3 --fins parametric --aoa 15 --windward 0 --les --time-accurate --snapshots 200 --snap-volume 1 --out results/sh_les
+```
+
+```bash
+python -m rocketcfd.windfilm results/sh_les
+```
+
+```bash
+python -m rocketcfd.windfilm results/sh_les --unsteady --start 40
+```
+
+## 5. Re-entry CFD table (~1-2 h for three points)
+
+```bash
+python cases/reentry_aero_table.py --mach 3 5 8 --aoa 65 --h 0.4 --out results/reentry_table
+```
+
+```bash
+python -m rocketcfd.reentry --cfd-table results/reentry_table/reentry_aero.csv --pitch --aoa-final 50 --film
+```
+
+The orbital-entry model itself needs no GPU and runs in seconds:
+
+```bash
+python -m rocketcfd.reentry --pitch --aoa-final 50 --film
+```

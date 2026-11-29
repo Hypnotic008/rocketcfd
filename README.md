@@ -135,6 +135,8 @@ guessed aero coefficients in CatchSim (`quatsim/aero.py`).
 * **CatchSim** (the catch video): a hot-staging prologue with a Starship model (its engines inside
   the aft skirt), bow-shock and vapor cones from the trajectory's Mach number, and a new HUD.
   `viz3d/tools/hotstage_export.py` drives the hot-stage glow from a rocketcfd run.
+* **GPU run list:** `docs/GPU_RUNS.md` gives the runs that feed the new films and analyses, in
+  order, with the commands.
 * **Research notes:** `docs/research_notes.md` collects the literature, what has been taken from
   it, and ideas for new videos.
 
