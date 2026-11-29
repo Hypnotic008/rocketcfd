@@ -25,6 +25,7 @@ the entry state and the bank profile are guesses, every one a parameter.
 
   python -m rocketcfd.reentry                                 entry from LEO with the defaults
   python -m rocketcfd.reentry --aoa 65 --bank 60 --mass 1.4e5 --out results/reentry_orbit
+  python -m rocketcfd.reentry --film                         also the film (tiles heating, plasma sheath)
 """
 import json
 import os
@@ -282,7 +283,7 @@ def fly(cfg: EntryConfig, aero_mach=(30.0, 20.0, 15.0, 10.0, 7.0, 5.0, 3.0), ver
 def surface_heating(res, k=None):
     """Heat flux and radiative-equilibrium temperature on every panel at history index k (default:
     peak stagnation heating): q = q_stag(R_nose) (cos t)^1.5 on windward panels, 3 % of it on the
-    lee side; returns (q [W/m^2], T [K]) per panel."""
+    lee side (and as the floor where the windward incidence is grazing); returns (q [W/m^2], T [K]) per panel."""
     if k is None:
         k = int(np.argmax(res["q_stag"]))
     pan = res["panels"]
@@ -291,7 +292,7 @@ def surface_heating(res, k=None):
     u = np.array([-np.cos(al), np.sin(al), 0.0])
     cos_t = -(pan["n"] @ u)
     q_s = res["q_stag"][k]
-    q = np.where(cos_t > 0, q_s * np.clip(cos_t, 0, 1) ** 1.5, 0.03 * q_s)
+    q = np.maximum(q_s * np.clip(cos_t, 0, 1) ** 1.5, 0.03 * q_s)
     T = (q / (cfg["emissivity"] * SIGMA)) ** 0.25
     return q, T, k
 
@@ -392,6 +393,109 @@ def picture(res, path, width=1800, height=1000):
     return path
 
 
+def film(res, path, seconds=24.0, fps=30, width=1920, height=1080, progress=None):
+    """The entry as a film: the ship (fixed in view, wind from the belly) with its tiles at their
+    radiative-equilibrium temperature, a plasma sheath over the windward side whose brightness
+    follows the heat flux, bloom, and a read-out of altitude, speed, Mach, heating, load and the
+    flow regime with the trajectory so far."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    import matplotlib.colors as mc
+    import pyvista as pv
+    import imageio.v2 as imageio
+    from .hotstage_movie import bloom
+    pan = res["panels"]
+    cfg = res["cfg"]
+    L = pan["length"]
+    al = np.radians(cfg["aoa"])
+    u = np.array([-np.cos(al), np.sin(al), 0.0])
+    faces = np.column_stack([np.full(len(pan["faces"]), 3), pan["faces"]]).ravel()
+    ship = pv.PolyData(pan["verts"], faces)
+    ship = ship.compute_normals(cell_normals=False, point_normals=True, split_vertices=False, auto_orient_normals=False)
+    # the shock layer: an envelope over the windward side, ~1.2 m off the belly
+    nv = np.asarray(ship.point_data["Normals"])
+    cos_v = np.clip(-(nv @ u), 0, 1)
+    sheath = pv.PolyData(np.asarray(ship.points) + nv * (0.4 + 1.4 * cos_v[:, None]), faces)
+    sheath.point_data["s"] = cos_v ** 1.2
+    plasma = mc.LinearSegmentedColormap.from_list("plasma_sheath", ["#000000", "#7a1f3d", "#ff5a36", "#ffb27a", "#fff0e0"])
+    tile = "inferno"
+    t_all, n_hist = res["t"], len(res["t"])
+    nfr = int(seconds * fps)
+    idx = np.unique(np.clip(np.round(np.linspace(0, n_hist - 1, nfr)).astype(int), 0, n_hist - 1))
+    qmax = float(res["q_stag"].max())
+    W3, H3 = width, height
+    pl = pv.Plotter(off_screen=True, window_size=(W3, H3))
+    pl.set_background("#010208", top="#0b1a3a")
+    pl.enable_anti_aliasing("fxaa")
+    pl.remove_all_lights()
+    pl.add_light(pv.Light(position=(L, -80, 60), focal_point=(0.5 * L, 0, 0), intensity=0.5, color="#cfd8ff"))
+    pl.add_light(pv.Light(light_type="headlight", intensity=0.55))
+    ship_a = ship.copy()
+    sheath_a = sheath.copy()
+    ctr = np.array([0.46 * L, 0.0, 0.0])
+    # side view from a little below the belly, the velocity pointing down the screen (the wind
+    # coming up from below), as the ship falls belly first
+    eye = ctr + 88.0 * np.array([-0.12, -0.62, 0.78])
+    writer = imageio.get_writer(path, fps=fps, codec="libx264", quality=None, bitrate=None,
+                                ffmpeg_params=["-crf", "19", "-preset", "medium", "-pix_fmt", "yuv420p"])
+    reg_col = {"free molecular": "#5b8def", "transitional": "#f2a600", "continuum, real gas": "#f47230",
+               "continuum": "#00b894"}
+    dpi = 100
+    for fi, k in enumerate(idx):
+        q, T, _ = surface_heating(res, int(k))
+        ship_a.cell_data["T"] = T
+        glow = float(res["q_stag"][k]) / qmax
+        pl.clear_actors()
+        pl.add_mesh(ship_a, scalars="T", cmap=tile, clim=[250.0, 1800.0], smooth_shading=True, specular=0.2,
+                    show_scalar_bar=False, render=False)
+        if glow > 0.02:
+            op = np.array([0.0, 0.03, 0.08, 0.16, 0.26]) * min(1.0, 1.6 * glow)
+            sheath_a.point_data["s"] = (cos_v ** 1.2) * glow
+            pl.add_mesh(sheath_a, scalars="s", cmap=plasma, clim=[0.0, 1.0], opacity=op, smooth_shading=True,
+                        show_scalar_bar=False, render=False, lighting=False)
+        pl.camera_position = [tuple(eye), tuple(ctr), tuple(u)]
+        pl.camera.view_angle = 38.0
+        pl.render()
+        img = pl.screenshot(return_img=True)[:, :, :3]
+        img = bloom(img, strength=0.8 + 0.6 * glow, threshold=0.45)
+        fig = plt.figure(figsize=(width / dpi, height / dpi), dpi=dpi)
+        fig.figimage(img, 0, 0, origin="upper", zorder=-10)
+        h_, V_, M_ = res["h"][k] / 1e3, res["V"][k], res["M"][k]
+        rg = res["regime"][k]
+        fig.text(0.02, 0.95, "Starship entry from orbit", color="#f0f0f0", fontsize=17, fontweight="bold")
+        fig.text(0.02, 0.915, f"t + {t_all[k]:5.0f} s    altitude {h_:5.1f} km    {V_ / 1e3:5.2f} km/s    "
+                              f"Mach {M_:4.1f}    load {res['nload'][k]:4.1f} g", color="#d0d0d0", fontsize=12,
+                 family="monospace")
+        fig.text(0.02, 0.882, f"belly heat flux {res['q_stag'][k] / 1e4:5.1f} W/cm²    tiles up to {T.max():5.0f} K",
+                 color="#ffb27a", fontsize=12, family="monospace")
+        fig.text(0.02, 0.849, f"flow: {rg}", color=reg_col.get(rg, "#d0d0d0"), fontsize=12, fontweight="bold")
+        fig.text(0.02, 0.025, f"engineering model: Newtonian / free-molecular panels, Sutton-Graves heating, tiles at "
+                              f"radiative equilibrium; angle of attack {cfg['aoa']:.0f}°, bank {cfg['bank']:.0f}°; "
+                              "sheath brightness follows the heat flux (illustrative)", color="#8a8a8a", fontsize=9)
+        ax = fig.add_axes([0.73, 0.08, 0.24, 0.22], facecolor=(0, 0, 0, 0.45))
+        ax.plot(res["s"] / 1e3, res["h"] / 1e3, color="#555a62", lw=1)
+        ax.plot(res["s"][:k + 1] / 1e3, res["h"][:k + 1] / 1e3, color="#ffb27a", lw=1.8)
+        ax.plot([res["s"][k] / 1e3], [h_], "o", color="white", ms=4)
+        ax.set_xlabel("downrange [km]", color="#9c9c9c", fontsize=8)
+        ax.set_ylabel("altitude [km]", color="#9c9c9c", fontsize=8)
+        ax.tick_params(colors="#9c9c9c", labelsize=7)
+        for s_ in ax.spines.values():
+            s_.set_color("#30343a")
+        cax = fig.add_axes([0.955, 0.4, 0.01, 0.4])
+        cb = fig.colorbar(matplotlib.cm.ScalarMappable(norm=mc.Normalize(250, 1800), cmap=tile), cax=cax)
+        cb.ax.tick_params(colors="#c8c8c8", labelsize=8)
+        cb.set_label("tile temperature [K]", color="#c8c8c8", fontsize=9)
+        fig.canvas.draw()
+        writer.append_data(np.asarray(fig.canvas.buffer_rgba())[:height, :width, :3].copy())
+        plt.close(fig)
+        if progress:
+            progress(fi + 1, len(idx))
+    writer.close()
+    pl.close()
+    return path
+
+
 def main(argv=None):
     import argparse
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -406,6 +510,8 @@ def main(argv=None):
     ap.add_argument("--dt", type=float, default=d.dt)
     ap.add_argument("--panel-h", type=float, default=d.panel_h, help="surface mesh spacing [m]")
     ap.add_argument("--flap-authority", action="store_true", help="also tabulate the centre of pressure vs flaps")
+    ap.add_argument("--film", action="store_true", help="also make reentry_film.mp4 (a minute or two)")
+    ap.add_argument("--film-seconds", type=float, default=24.0)
     ap.add_argument("--out", default="results/reentry_orbit")
     a = ap.parse_args(argv)
     cfg = EntryConfig(h0=a.h0, v0=a.v0, gamma0=a.gamma0, mass=a.mass, aoa=a.aoa, bank=a.bank,
@@ -420,6 +526,10 @@ def main(argv=None):
         picture(res, os.path.join(a.out, "reentry_tiles.png"))
     except Exception as e:                                   # noqa: BLE001
         print("picture skipped:", e)
+    if a.film:
+        film(res, os.path.join(a.out, "reentry_film.mp4"), seconds=a.film_seconds,
+             progress=lambda i, n: print(f"frame {i}/{n}", flush=True) if i % 60 == 0 or i == n else None)
+        print(f"wrote {os.path.join(a.out, 'reentry_film.mp4')}")
     ph = summ["peak_heating"]
     print(f"peak heating {ph['q_W_cm2']:.0f} W/cm^2 at {ph['altitude_km']:.0f} km, {ph['speed_km_s']:.2f} km/s "
           f"(Mach {ph['mach']:.0f}, {ph['regime']}); tile ~{ph['tile_T_K']:.0f} K; peak load {summ['peak_load_g']:.1f} g; "

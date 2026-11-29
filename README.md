@@ -46,6 +46,8 @@ guessed aero coefficients in CatchSim (`quatsim/aero.py`).
   - An orbital-entry case with presets.
   - Six quick-start tiles on Home, including re-entry.
   - Orbital-entry runs in the run list.
+* **Re-entry film** (`python -m rocketcfd.reentry --film`): the tiles heat up along the
+  trajectory, under a plasma sheath.
 * **Glowing-plume films** (`--plume glow`): the exhaust glows by its temperature, with bloom; also
   two buttons on the app's Hot staging page.
 * **Hot-staging CAD.**
@@ -922,7 +924,13 @@ How far to trust it:
 python -m rocketcfd.reentry                                   # nominal entry
 python -m rocketcfd.reentry --bank 0 --out results/reentry_orbit_liftup
 python -m rocketcfd.reentry --flaps 40 40 0 0 --flap-authority --out results/reentry_orbit_flaps40
+python -m rocketcfd.reentry --film                            # + reentry_film.mp4 (~20 min on a laptop)
 ```
+
+The film (`--film`) shows the ship fixed in view with the wind coming up from below. The tiles are
+coloured by their radiative-equilibrium temperature as the entry goes on. Over the windward side is
+a plasma sheath whose brightness follows the heat flux (illustrative), with bloom. A read-out gives
+altitude, speed, Mach, heating, load and the flow regime, and an inset shows the trajectory so far.
 
 ### CFD at one point lower down: `cases/starship_reentry.py`
 
@@ -954,8 +962,8 @@ python -m rocketcfd.cinematic results/reentry --mode orbit --style mach
    downrange target.
 4. **Tile heating by area.** Combine the windward heating map with the flap hinge and leeward
    hot spots (flight footage shows these).
-5. **Films.** The ship coloured by tile temperature along the trajectory, with the plasma sheath
-   drawn from the shock-layer temperature.
+5. **Films from the CFD.** The plasma sheath in the film is drawn from the heat flux. Next, take
+   it from the shock-layer temperature of the effective-γ CFD (step 2).
 
 ## Restarts
 

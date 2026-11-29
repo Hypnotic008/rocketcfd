@@ -91,7 +91,8 @@ class ReentryPage(QtWidgets.QWidget):
         runs = [("Nominal entry", [], "results/reentry_orbit", True),
                 ("Lift up, no bank", ["--bank", "0"], "results/reentry_orbit_liftup", False),
                 ("Steeper (-2 deg)", ["--gamma0", "-2"], "results/reentry_orbit_steep", False),
-                ("Flap authority table", ["--flap-authority"], "results/reentry_orbit", False)]
+                ("Flap authority table", ["--flap-authority"], "results/reentry_orbit", False),
+                ("Nominal entry + film", ["--film"], "results/reentry_orbit", False)]
         for k, (name, args, out, primary) in enumerate(runs):
             b = QtWidgets.QPushButton(name)
             if primary:
@@ -102,9 +103,14 @@ class ReentryPage(QtWidgets.QWidget):
         al.addLayout(grid)
         al.addWidget(label("More settings (mass, angle of attack, flaps): New run > 'Starship entry from orbit'.",
                            "hint", wrap=True))
+        row_ = QtWidgets.QHBoxLayout()
         b = QtWidgets.QPushButton("Open results folder")
         b.clicked.connect(lambda: self.folder and open_path(self.folder))
-        al.addWidget(b)
+        row_.addWidget(b)
+        self.b_film = QtWidgets.QPushButton("Play film")
+        self.b_film.clicked.connect(lambda: self.folder and open_path(os.path.join(self.folder, "reentry_film.mp4")))
+        row_.addWidget(self.b_film)
+        al.addLayout(row_)
         left.addWidget(ac, 0)
 
         rc_, rl_ = card()
@@ -167,6 +173,7 @@ class ReentryPage(QtWidgets.QWidget):
                 v.set_image(None)
                 v.setText("No orbital-entry run yet: press 'Nominal entry' (takes seconds).")
             self.notes.setText("")
+            self.b_film.setEnabled(False)
             return
         ph = j.get("peak_heating", {})
         vals = dict(q=f"{ph.get('q_W_cm2', 0):.0f}", T=f"{ph.get('tile_T_K', 0):.0f}", h=f"{ph.get('altitude_km', 0):.0f}",
@@ -176,6 +183,7 @@ class ReentryPage(QtWidgets.QWidget):
             self.stat[k].setText(v)
         for key, v in self.views.items():
             v.set_image(os.path.join(folder, key))
+        self.b_film.setEnabled(os.path.exists(os.path.join(folder, "reentry_film.mp4")))
         fl = j.get("flaps_deg", [0, 0, 0, 0])
         self.notes.setText(
             f"Peak heating {ph.get('t_s', 0):.0f} s after entry interface at Mach {ph.get('mach', 0):.0f} "
