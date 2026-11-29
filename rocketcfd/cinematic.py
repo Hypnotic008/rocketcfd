@@ -150,6 +150,17 @@ def build(pl, flow, surf, style, q_level=None, plane_y=None, mach_range=None, cp
         # hot exhaust: glowing temperature volume, and a hot-gas surface coloured by Mach
         fd.ensure("T")
         T_inf = (fs["p"] / (fs["rho"] * derived.R_AIR)) if fs else float(np.nanpercentile(fd.values("T"), 5))
+        if fs and not getattr(fd, "_t_masked", False):
+            # gas far thinner than the plume (the near-vacuum round a plume at staging altitude)
+            # has a meaningless p / rho: tens of thousands of K in a few almost empty cells, which
+            # set the whole colour scale. Count it as ambient.
+            rho_cut = 30.0 * float(fs["rho"])
+            for g in fd.grids:
+                if "rho" in g.point_data and "T" in g.point_data:
+                    g.point_data["T"] = np.where(np.asarray(g.point_data["rho"]) < rho_cut, T_inf,
+                                                 np.asarray(g.point_data["T"])).astype(np.float32)
+            fd._vis = None
+            fd._t_masked = True
         T_lo, T_hi = t_range if t_range is not None else plume_t_range(fd, T_inf)
         if T_hi > 1.5 * T_inf and T_hi > T_lo:
             box = [b[0], b[1], b[2], b[3], b[4], b[5]]
@@ -174,7 +185,7 @@ def build(pl, flow, surf, style, q_level=None, plane_y=None, mach_range=None, cp
                     pl.add_mesh(hot, scalars="T", cmap="inferno", clim=[T_lo - 0.3 * (T_hi - T_lo), T_hi],
                                 opacity=op, smooth_shading=True, ambient=0.45, specular=0.2,
                                 show_scalar_bar=(frac > 0.5),
-                                scalar_bar_args=dict(title="T [K]", color="white", vertical=True, position_x=0.92,
+                                scalar_bar_args=dict(title="T [K] (one-gas model)", color="white", vertical=True, position_x=0.92,
                                                      position_y=0.2, height=0.6, width=0.03, fmt="%.0f"))
     if surf is not None and surf.n_points:
         if style == "pressure" and "Cp" in surf.point_data:
