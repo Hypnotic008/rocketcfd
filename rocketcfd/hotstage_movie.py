@@ -171,7 +171,7 @@ def _static_meshes(S, PB, cache=None, h=0.12):
     from skimage.measure import marching_cubes
     from .vehicles.starship import starship_sdf
     from .vehicles.super_heavy import super_heavy_sdf
-    key = f"stack_{S.sep_gap:.2f}_{S.sl_cant:.1f}_{S.vac_cant:.1f}_{h:.3f}_v2"
+    key = f"stack_{S.sep_gap:.2f}_{S.sl_cant:.1f}_{S.vac_cant:.1f}_{h:.3f}_v3"   # v3: flap planform fixed
     if cache and os.path.exists(cache):
         with np.load(cache) as d:
             if str(d.get("key", "")) == key:

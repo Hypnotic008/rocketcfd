@@ -68,6 +68,12 @@ def main(argv=None):
                     help="no exhaust tracer: estimate the exhaust fraction from the total enthalpy instead")
     ap.add_argument("--rho-min", type=float, default=5e-3,
                     help="gas temperature counts only above this density [kg/m^3] (thin gas: no heat)")
+    ap.add_argument("--t-max", type=float, default=15000.0,
+                    help="cap on the one-gas model temperature p / (rho R_air) [K] (0: off). Stagnated exhaust "
+                         "reaches ~7900 K in the model; near-vacuum cells at the density floor otherwise run to "
+                         "1e8 K and shrink the time step 100x")
+    ap.add_argument("--v-max", type=float, default=6000.0,
+                    help="cap on the gas speed [m/s] (0: off); the exhaust's limit is ~4000 m/s")
     ap.add_argument("--ship-engines", default="all", choices=["none", "sea-level", "all"])
     ap.add_argument("--ignition", type=float, default=0.02, help="ship engine ramp-up time [s]")
     ap.add_argument("--vac-delay", type=float, default=None,
@@ -226,6 +232,11 @@ def main(argv=None):
     else:
         s = runner = Solver(None, None, None, fs, faces=faces, sdf=sdf, cfl=a.cfl, jets=jets, tracer=not a.no_tracer)
     grids = runner.grids if patches else [runner]
+    for g_ in grids:
+        g_.set_state_caps(T_max=a.t_max or None, V_max=a.v_max or None)
+    if a.t_max or a.v_max:
+        print(f"state caps: model temperature <= {a.t_max:.0f} K, speed <= {a.v_max:.0f} m/s "
+              f"(near-vacuum cells; 0 turns them off)")
     # each engine on the finest grid holding its exit: cells and the density factor that keeps
     # its mass flow and thrust on the staircased exit disk
     for ji, j in enumerate(jets):
@@ -361,6 +372,8 @@ def main(argv=None):
     REF = dict(S_ref=63.6, L_ref=72.3, x_ref=(0.4 * 72.3, 0.0, 0.0))
     done = 0
     t_start = s.t
+    recent = []                    # (wall time, simulated time) per chunk, for the time to go
+    warned_dt = 0.0
     while s.t < a.time - 1e-12:
         # the step count is an estimate (the plume's speed of sound sets dt): run to the time
         k = chunk
@@ -372,11 +385,30 @@ def main(argv=None):
         else:
             s.run(k, chunk=k, first_order_steps=50, steady=False, snapshot=snap)
         done += k
+        recent.append((time.time(), s.t))
+        recent = recent[-6:]
+        # a collapsed time step: say which cell sets it (a near-vacuum cell running away, usually)
+        if len(recent) >= 2:
+            dt_now = (recent[-1][1] - recent[-2][1]) / max(k, 1)
+            if dt_now < 0.25 * dt_est and time.time() - warned_dt > 600:
+                warned_dt = time.time()
+                try:
+                    fc = max((g_.fastest_cell() for g_ in grids), key=lambda d: d["rate"])
+                    print(f"WARNING time step {dt_now:.2e} s, {dt_est / max(dt_now, 1e-30):.0f}x below the estimate; "
+                          f"set by the cell at x {fc['x']:.2f} y {fc['y']:.2f} z {fc['z']:.2f} m "
+                          f"({fc['h']:.3f} m): rho {fc['rho']:.2e} kg/m^3, p {fc['p']:.3g} Pa, "
+                          f"speed {fc['speed']:.0f} m/s, model T {fc['T']:.3g} K", flush=True)
+                except Exception as e:                       # noqa: BLE001
+                    print("WARNING time step collapsed; fastest-cell report failed:", e, flush=True)
         ld = runner.loads(**REF, parts=parts)
         Fs, Fb = ld["parts"]["ship"]["F"], ld["parts"]["booster"]["F"]
         hist.append((s.step_count, s.t, thr, float(Fs[0]), float(Fb[0])))
         el = time.time() - t0
-        rate = (s.t - t_start) / max(el, 1e-9)
+        # time to go from the recent pace (the time step changes as the plume develops)
+        if len(recent) >= 2 and recent[-1][1] > recent[0][1]:
+            rate = (recent[-1][1] - recent[0][1]) / max(recent[-1][0] - recent[0][0], 1e-9)
+        else:
+            rate = (s.t - t_start) / max(el, 1e-9)
         eta = max(a.time - s.t, 0.0) / rate / 3600 if rate > 0 else float("nan")
         togo = f"~{eta:.1f} h to go" if eta >= 1 else f"~{eta * 60:.0f} min to go"
         print(f"step {s.step_count:6d}  t = {s.t*1e3:7.2f} ms  engines SL {thr:4.2f} vac {thr_v:4.2f}  axial force: ship {Fs[0]/1e3:+9.1f} kN, "

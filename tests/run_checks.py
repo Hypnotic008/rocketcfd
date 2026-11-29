@@ -88,6 +88,13 @@ def check_tracer():
     return et.main(), "exhaust tracer: bounded 0..1, conserves the nozzle's exhaust mass, identical with shared stage buffers"
 
 
+def check_state_caps():
+    import state_caps as sc
+    ok, dt0, dt_bad, dt_cap = sc.main(verbose=False)
+    return ok, (f"state caps: a runaway near-vacuum cell cuts the time step {dt0 / dt_bad:.0f}x; with the "
+                f"temperature / speed caps it is back to {dt_cap:.1e} s, an ordinary flow is unchanged")
+
+
 def check_reentry():
     import reentry_model as rm
     ok, (e1, e2, e3, hk, Tk) = rm.main(verbose=False)
@@ -138,7 +145,7 @@ def check_split_residual():
     return worst < 1e-4, f"split face/divergence residual vs fused kernel: worst relative difference {worst:.1e} (<1e-4)"
 
 
-CHECKS = dict(backends=check_backends, split_residual=check_split_residual, vortex=check_vortex, weno=check_weno, adapt=check_adapt, hotstage=check_hotstage, share_stage=check_share_stage, impingement=check_impingement, tracer=check_tracer, reentry=check_reentry,
+CHECKS = dict(backends=check_backends, split_residual=check_split_residual, vortex=check_vortex, weno=check_weno, adapt=check_adapt, hotstage=check_hotstage, share_stage=check_share_stage, impingement=check_impingement, tracer=check_tracer, reentry=check_reentry, state_caps=check_state_caps,
               shocks=check_shocks, low_mach=check_low_mach,
               patch_blasius=check_patch_blasius, patch_sphere=check_patch_sphere, carbuncle=check_carbuncle,
               patch_turbulent=check_patch_turbulent)

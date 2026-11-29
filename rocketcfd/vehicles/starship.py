@@ -30,7 +30,8 @@ class StarshipParams:
     fwd_flaps: tuple = (35.0, 41.5, 2.4, 0.3)
     flap_azimuths: tuple = (90.0, 270.0)     # body-frame angles of the flap pairs (deg)
     # flap planform (photos): the root chord along the hull, a shorter tip chord at the aft end
-    # of the root, the forward edge swept back. Tip chord / root chord, aft and forward flaps.
+    # of the root (straight trailing edge), the forward edge swept back. Tip chord / root chord,
+    # aft and forward flaps.
     flap_taper: tuple = (0.55, 0.45)
     flap_shape: str = "tapered"              # 'tapered' | 'box' (the earlier plates)
     # hinge fairings along each flap root, and the side aerocovers joining the aft and forward
@@ -178,14 +179,16 @@ def _flaps(X, Y, Z, P: StarshipParams, xs):
                                        0.5 * (x1 - x0), 0.5 * reach + 0.2, 0.5 * th))
                 continue
             a0, a1 = xs + x0, xs + x1
-            tip0 = a1 - taper * (a1 - a0)
+            # the tip chord starts at the aft end: the aft (trailing) edge is straight, square to the
+            # hull, and the forward (leading) edge sweeps back from the root's forward end to the tip
+            tip1 = a0 + taper * (a1 - a0)
             # planform in the (x, r) plane: root along the hull (from just inside it), tip shorter
             if r_at is None:
                 ra0 = ra1 = R
             else:                          # on the nose: the root follows the ogive at both ends
                 ra0 = float(ogive_radius(x0 - P.barrel_length, R, P.nose_length))
                 ra1 = float(ogive_radius(x1 - P.barrel_length, R, P.nose_length))
-            V = np.array([[a0, ra0 - 0.25], [a1, ra1 - 0.25], [a1, rbase + reach], [tip0, rbase + reach]])
+            V = np.array([[a0, ra0 - 0.25], [a1, ra1 - 0.25], [tip1, rbase + reach], [a0, rbase + reach]])
             box = (np.abs(X - 0.5 * (a0 + a1)) < 0.5 * (a1 - a0) + 1.0) & (r > rbase - 1.5) & \
                 (r < rbase + reach + 1.5) & (np.abs(t) < 2.0)
             d = np.full(np.shape(X), 1.0e3)

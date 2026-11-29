@@ -203,6 +203,10 @@ class Solver:
         self.W_inf = np.array([freestream[k] for k in ("rho", "u", "v", "w", "p")], float)
         self.rho_min = 1e-4 * freestream["rho"]
         self.p_min = 1e-4 * freestream["p"]
+        # optional caps on p / rho [m^2/s^2] (= R T) and on the speed [m/s] (warp backend; 0 = off):
+        # set with set_state_caps for runs with near-vacuum regions (plumes at altitude)
+        self.pr_max = 0.0
+        self.v_max = 0.0
 
         t0 = time.time()
         shape = tuple(m + 2 * NG for m in self.n)
@@ -936,7 +940,8 @@ class Solver:
     def _wprim(self, Ukey, tkey=None):
         wp, K, w = self._wp, self._K, self._w
         shape = tuple(self.U.shape[1:])
-        self._L(K.prim_kernel, shape, [w[Ukey], self.gamma, self.rho_min, self.p_min, w["W"]])
+        self._L(K.prim_kernel, shape, [w[Ukey], self.gamma, self.rho_min, self.p_min, w["W"],
+                                       float(self.pr_max), float(self.v_max)])
         if self._iface is not None:
             self._iface(self, tkey)
         self._fill_bc(self.W_buf)
@@ -1053,6 +1058,30 @@ class Solver:
         else:
             wp.launch(K.rk_tiles_kernel, dim=tiles.shape[0] * 512, inputs=args + [tiles, w[out]],
                       device=self._wdev, stream=self._wp_stream)
+
+    def set_state_caps(self, T_max=None, V_max=None, R=287.05):
+        """Cap the gas temperature p / (rho R) at T_max [K] and the speed at V_max [m/s] (None:
+        off). A cell beyond either is pulled back and written back to the conserved state."""
+        self.pr_max = 0.0 if not T_max else float(R * T_max)
+        self.v_max = 0.0 if not V_max else float(V_max)
+
+    def fastest_cell(self):
+        """Where the time step is set: dict(x, y, z, rate, rho, p, speed, T, h) of the cell with the
+        largest wave-speed / cell-size rate (warp backend)."""
+        K, w = self._K, self._w
+        self._wprim("U")
+        self._L(K.rate_kernel, self.n, [w["W"], w["ix"], w["iy"], w["iz"], self._active_flux,
+                                        w["mask"], self.gamma, self._vp, w["rate"]])
+        rate = self.rate_buf
+        k = int(torch.argmax(rate.reshape(-1)))
+        idx = np.unravel_index(k, tuple(rate.shape))
+        ijk = [int(i_) + NG for i_ in idx[-3:]]
+        Wc = self.W_buf[:, ijk[0], ijk[1], ijk[2]].double().cpu().numpy()
+        x = [float(self.axes[d][ijk[d]]) for d in range(3)]
+        hh = min(float(self.widths[d][ijk[d]]) for d in range(3))
+        V = float(np.sqrt(Wc[1] ** 2 + Wc[2] ** 2 + Wc[3] ** 2))
+        return dict(x=x[0], y=x[1], z=x[2], rate=float(rate.reshape(-1)[k]), rho=float(Wc[0]), p=float(Wc[4]),
+                    speed=V, T=float(Wc[4] / (Wc[0] * 287.05)), h=hh)
 
     def _stable_dt(self):
         """Largest stable global time step (tensor) at the current state."""

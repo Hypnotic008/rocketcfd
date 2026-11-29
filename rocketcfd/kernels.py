@@ -372,18 +372,42 @@ def wall_visc(W: wp.array4d(dtype=wp.float32), vp: Visc, i: int, j: int, k: int,
 
 @wp.kernel
 def prim_kernel(U: wp.array4d(dtype=wp.float32), g: float, rmin: float, pmin: float,
-                W: wp.array4d(dtype=wp.float32)):
+                W: wp.array4d(dtype=wp.float32), prmax: float, vmax: float):
+    """Primitive variables with the density / pressure floors and, when prmax / vmax > 0, a cap on
+    p / rho (temperature) and on the speed. A capped cell is written back to U (that energy is
+    taken out): near-vacuum cells at the density floor can otherwise reach 1e8 K and 100 km/s and
+    set a time step 100x too small for the whole run."""
     i, j, k = wp.tid()
     r = wp.max(U[0, i, j, k], rmin)
     u = U[1, i, j, k] / r
     v = U[2, i, j, k] / r
     w = U[3, i, j, k] / r
     p = (g - 1.0) * (U[4, i, j, k] - 0.5 * r * (u * u + v * v + w * w))
+    capped = int(0)
+    if vmax > 0.0:
+        q = wp.sqrt(u * u + v * v + w * w)
+        if q > vmax:
+            f = vmax / q
+            u = u * f
+            v = v * f
+            w = w * f
+            capped = 1
+    if prmax > 0.0:
+        if p > r * prmax:
+            p = r * prmax
+            capped = 1
+    p = wp.max(p, pmin)
+    if capped == 1:
+        U[0, i, j, k] = r
+        U[1, i, j, k] = r * u
+        U[2, i, j, k] = r * v
+        U[3, i, j, k] = r * w
+        U[4, i, j, k] = p / (g - 1.0) + 0.5 * r * (u * u + v * v + w * w)
     W[0, i, j, k] = r
     W[1, i, j, k] = u
     W[2, i, j, k] = v
     W[3, i, j, k] = w
-    W[4, i, j, k] = wp.max(p, pmin)
+    W[4, i, j, k] = p
 
 
 @wp.kernel
