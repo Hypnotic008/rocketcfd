@@ -1109,6 +1109,8 @@ python -m rocketcfd.reentry --cfd-table results/reentry_table/reentry_aero.csv -
    - Thrusters hold the attitude below 300 Pa of dynamic pressure.
    - With `--aoa-final 50` it flies a 65° to 50° pitch-down between Mach 8 and 3 within 0.6° of
      the command (figure `reentry_pitch.png`).
+   - With `--film` the ship is re-meshed at its flaps' folds, so the film shows them move, with
+     the angle of attack and the flap folds on screen.
 
    Still to do: Earth's rotation, and a target point instead of a range.
 4. **Tile heating by area.** Combine the windward heating map with the flap hinge and leeward

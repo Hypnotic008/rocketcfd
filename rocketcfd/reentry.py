@@ -455,15 +455,15 @@ def fly(cfg: EntryConfig, aero_mach=(30.0, 20.0, 15.0, 10.0, 7.0, 5.0, 3.0), ver
     return res
 
 
-def surface_heating(res, k=None):
+def surface_heating(res, k=None, pan=None):
     """Heat flux and radiative-equilibrium temperature on every panel at history index k (default:
     peak stagnation heating): q = q_stag(R_nose) (cos t)^1.5 on windward panels, 3 % of it on the
     lee side (and as the floor where the windward incidence is grazing); returns (q [W/m^2], T [K]) per panel."""
     if k is None:
         k = int(np.argmax(res["q_stag"]))
-    pan = res["panels"]
+    pan = res["panels"] if pan is None else pan
     cfg = res["cfg"]
-    al = np.radians(cfg["aoa"])
+    al = np.radians(res["alpha"][k] if "alpha" in res and cfg.get("pitch") else cfg["aoa"])
     u = np.array([-np.cos(al), np.sin(al), 0.0])
     cos_t = -(pan["n"] @ u)
     q_s = res["q_stag"][k]
@@ -617,14 +617,24 @@ def film(res, path, seconds=24.0, fps=30, width=1920, height=1080, progress=None
     L = pan["length"]
     al = np.radians(cfg["aoa"])
     u = np.array([-np.cos(al), np.sin(al), 0.0])
-    faces = np.column_stack([np.full(len(pan["faces"]), 3), pan["faces"]]).ravel()
-    ship = pv.PolyData(pan["verts"], faces)
-    ship = ship.compute_normals(cell_normals=False, point_normals=True, split_vertices=False, auto_orient_normals=False)
-    # the shock layer: an envelope over the windward side, ~1.2 m off the belly
-    nv = np.asarray(ship.point_data["Normals"])
-    cos_v = np.clip(-(nv @ u), 0, 1)
-    sheath = pv.PolyData(np.asarray(ship.points) + nv * (0.4 + 1.4 * cos_v[:, None]), faces)
-    sheath.point_data["s"] = cos_v ** 1.2
+    pitch = bool(cfg.get("pitch")) and "flap_aft" in res
+    meshes = {}
+
+    def mesh_for(k):
+        """(panels, ship, sheath base points, normals) for frame k: with pitch control, the ship
+        re-meshed at its flaps' folds (5 deg steps), so the film shows them move."""
+        key = (0.0, 0.0)
+        p_ = pan
+        if pitch:
+            key = (5.0 * round(float(res["flap_aft"][k]) / 5.0), 5.0 * round(float(res["flap_fwd"][k]) / 5.0))
+        if key not in meshes:
+            if pitch:
+                p_ = _ship_panels((key[0], key[0], key[1], key[1]), h=cfg.get("panel_h", 0.3))
+            fc = np.column_stack([np.full(len(p_["faces"]), 3), p_["faces"]]).ravel()
+            sh = pv.PolyData(p_["verts"], fc).compute_normals(cell_normals=False, point_normals=True,
+                                                              split_vertices=False, auto_orient_normals=False)
+            meshes[key] = (p_, sh, fc)
+        return meshes[key]
     plasma = mc.LinearSegmentedColormap.from_list("plasma_sheath", ["#000000", "#7a1f3d", "#ff5a36", "#ffb27a", "#fff0e0"])
     tile = "inferno"
     t_all, n_hist = res["t"], len(res["t"])
@@ -638,8 +648,6 @@ def film(res, path, seconds=24.0, fps=30, width=1920, height=1080, progress=None
     pl.remove_all_lights()
     pl.add_light(pv.Light(position=(L, -80, 60), focal_point=(0.5 * L, 0, 0), intensity=0.5, color="#cfd8ff"))
     pl.add_light(pv.Light(light_type="headlight", intensity=0.55))
-    ship_a = ship.copy()
-    sheath_a = sheath.copy()
     ctr = np.array([0.46 * L, 0.0, 0.0])
     # side view from a little below the belly, the velocity pointing down the screen (the wind
     # coming up from below), as the ship falls belly first
@@ -650,8 +658,17 @@ def film(res, path, seconds=24.0, fps=30, width=1920, height=1080, progress=None
                "continuum": "#00b894"}
     dpi = 100
     for fi, k in enumerate(idx):
-        q, T, _ = surface_heating(res, int(k))
+        pan_k, ship_k, fc_k = mesh_for(int(k))
+        q, T, _ = surface_heating(res, int(k), pan=pan_k)
+        ship_a = ship_k.copy()
         ship_a.cell_data["T"] = T
+        # the shock layer: an envelope over the windward side, ~1.2 m off the belly, at this
+        # frame's angle of attack
+        alk = np.radians(res["alpha"][k]) if pitch else al
+        uk = np.array([-np.cos(alk), np.sin(alk), 0.0])
+        nv = np.asarray(ship_k.point_data["Normals"])
+        cos_v = np.clip(-(nv @ uk), 0, 1)
+        sheath_a = pv.PolyData(np.asarray(ship_k.points) + nv * (0.4 + 1.4 * cos_v[:, None]), fc_k)
         glow = float(res["q_stag"][k]) / qmax
         pl.clear_actors()
         pl.add_mesh(ship_a, scalars="T", cmap=tile, clim=[250.0, 1800.0], smooth_shading=True, specular=0.2,
@@ -677,8 +694,14 @@ def film(res, path, seconds=24.0, fps=30, width=1920, height=1080, progress=None
         fig.text(0.02, 0.882, f"belly heat flux {res['q_stag'][k] / 1e4:5.1f} W/cm²    tiles up to {T.max():5.0f} K",
                  color="#ffb27a", fontsize=12, family="monospace")
         fig.text(0.02, 0.849, f"flow: {rg}", color=reg_col.get(rg, "#d0d0d0"), fontsize=12, fontweight="bold")
+        if pitch:
+            fig.text(0.02, 0.816, f"angle of attack {res['alpha'][k]:5.1f}°  (commanded {res['alpha_cmd'][k]:4.1f}°)    "
+                                  f"flaps: aft {res['flap_aft'][k]:4.1f}°  forward {res['flap_fwd'][k]:4.1f}° folded",
+                     color="#9fd3ff", fontsize=12, family="monospace")
         fig.text(0.02, 0.025, f"engineering model: Newtonian / free-molecular panels, Sutton-Graves heating, tiles at "
-                              f"radiative equilibrium; angle of attack {cfg['aoa']:.0f}°, bank {cfg['bank']:.0f}°; "
+                              f"radiative equilibrium; angle of attack {cfg['aoa']:.0f}°"
+                              + (f" to {cfg['aoa_final']:.0f}° flown by the flaps" if pitch and cfg.get('aoa_final') else
+                                 (" held by the flaps" if pitch else "")) + f", bank {cfg['bank']:.0f}°; "
                               "sheath brightness follows the heat flux (illustrative)", color="#8a8a8a", fontsize=9)
         ax = fig.add_axes([0.73, 0.08, 0.24, 0.22], facecolor=(0, 0, 0, 0.45))
         ax.plot(res["s"] / 1e3, res["h"] / 1e3, color="#555a62", lw=1)
