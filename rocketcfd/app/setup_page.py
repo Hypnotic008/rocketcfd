@@ -8,7 +8,7 @@ import sys
 from PySide6 import QtCore, QtWidgets
 
 from .cases import CASES, command_line
-from .common import ROOT, hint, new_process, python_exe
+from .common import ROOT, hint, label, new_process, python_exe
 
 
 class SetupPage(QtWidgets.QWidget):
@@ -24,14 +24,22 @@ class SetupPage(QtWidgets.QWidget):
 
         # left: case templates
         left = QtWidgets.QVBoxLayout()
-        t = QtWidgets.QLabel("New simulation")
-        t.setObjectName("title")
-        left.addWidget(t)
-        left.addWidget(hint("Choose what to simulate. Hover over any field for an explanation."))
+        left.addWidget(label("New run", "pagetitle"))
+        left.addWidget(hint("Choose what to simulate, then a preset. Hover over any field for an explanation."))
         self.case_list = QtWidgets.QListWidget()
+        self.case_list.setObjectName("cases")
+        self.case_list.setSpacing(2)
+        self.case_list.setWordWrap(True)
         for c in CASES:
-            self.case_list.addItem(c.name)
-        self.case_list.setMinimumWidth(300)
+            kind, _, what = c.name.partition(" - ")
+            it = QtWidgets.QListWidgetItem(f"{kind}\n{what}")
+            f = it.font()
+            f.setPointSizeF(10.0)
+            it.setFont(f)
+            it.setSizeHint(QtCore.QSize(300, 58))
+            self.case_list.addItem(it)
+        self.case_list.setMinimumWidth(320)
+        self.case_list.setMaximumWidth(380)
         self.case_list.currentRowChanged.connect(self._select_case)
         left.addWidget(self.case_list, 1)
         self.desc = QtWidgets.QLabel()
@@ -204,6 +212,15 @@ class SetupPage(QtWidgets.QWidget):
             else:
                 w.setText(str(v))
         self._update_cmd()
+
+    def select(self, case_name, preset=None):
+        """Open a case (by name) with one of its presets applied (Home page quick starts)."""
+        names = [c.name for c in CASES]
+        if case_name in names:
+            self.case_list.setCurrentRow(names.index(case_name))
+            if preset and preset in self.case.presets:
+                self.preset.setCurrentText(preset)
+                self._apply_preset()
 
     def _apply_preset(self):
         name = self.preset.currentText()

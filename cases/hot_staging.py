@@ -32,6 +32,12 @@ def main(argv=None):
     ap.add_argument("--aoa", type=float, default=0.0, help="angle of attack [deg]")
     ap.add_argument("--h", type=float, default=0.5, help="cell size near the stack [m]")
     ap.add_argument("--ring", default="v3", choices=["v3", "vented"], help="hot-stage geometry")
+    ap.add_argument("--fins", default="cad_filled", choices=["cad_filled", "none"],
+                    help="booster grid fins (CatchSim's CAD, solid: the lattice is far below the grid here) and "
+                         "their pods, ~4-7 m below the hot stage; 'none': the bare booster tube")
+    ap.add_argument("--fin-h", type=float, default=0.0,
+                    help="refine round the grid fins to this cell size [m] (they see the exhaust venting "
+                         "between the truss tubes and swept back)")
     ap.add_argument("--sl-cant", type=float, default=0.0,
                     help="ship sea-level engines canted outward by this angle [deg] (bell and plume, about the gimbal point)")
     ap.add_argument("--vac-cant", type=float, default=0.0, help="the same for the vacuum engines [deg]")
@@ -85,6 +91,9 @@ def main(argv=None):
     from rocketcfd.output import write_vtk
 
     os.makedirs(a.out, exist_ok=True)
+    if not a.dry_run and not a.resume:
+        with open(os.path.join(a.out, "run_args.json"), "w") as fh:     # (for the app's 'Resume run')
+            json.dump([x for x in (argv if argv is not None else sys.argv[1:]) if x != "--resume"], fh)
     if a.resume and not a.no_tracer and os.path.exists(os.path.join(a.out, "restart.npz")):
         with np.load(os.path.join(a.out, "restart.npz")) as d_:
             if "Q0" not in d_.files:
@@ -96,7 +105,7 @@ def main(argv=None):
     fs = dict(rho=rho, u=-V * np.cos(al), v=0.0, w=V * np.sin(al), p=p)       # ascent: flow toward -x
     q = 0.5 * rho * V * V
     print(f"alt {a.alt/1e3:.1f} km  p {p:.2f} Pa  rho {rho:.2e}  V {V:.0f} m/s  M {a.mach}  q {q/1e3:.2f} kPa")
-    PB = v3_params(fin_model="none")
+    PB = v3_params(fin_model=a.fins)
     S = StarshipParams(ring_style="v3_truss" if a.ring == "v3" else "vented", sl_cant=a.sl_cant, vac_cant=a.vac_cant,
                        sep_gap=a.gap)
     ring_sdf = lambda X, Y, Z: interstage_sdf(X, Y, Z, S, PB.tank_top_x, PB.dome_rise)
@@ -162,6 +171,13 @@ def main(argv=None):
         cyl = lambda X, Y, Z: np.maximum(np.sqrt(Y * Y + Z * Z) - Rr, np.maximum(x_lo - X, X - x_hi))
         ring_patches = wall_patches(faces, a.ring_h, 0.0, sdf=cyl, region=reg, box=(64, 64, 64), inner=1e9)
         patches += ring_patches
+    if a.fin_h and a.fins != "none":
+        from rocketcfd.patches import wall_patches
+        from rocketcfd.vehicles.super_heavy import grid_fins_sdf
+        reach = PB.radius + 4.5
+        reg = ((PB.fin_x_center - 1.5, -reach, -reach), (PB.fin_x_center + 1.5, reach, reach))
+        patches += wall_patches(faces, a.fin_h, 0.4, sdf=lambda X, Y, Z: grid_fins_sdf(X, Y, Z, PB), region=reg,
+                                box=(48, 48, 48))
     if a.wall_h:
         from rocketcfd.patches import wall_patches
         ship_aft = lambda X, Y, Z: np.maximum(starship_sdf(X, Y, Z, S), X - (S.x_ship_aft + S.skirt_height + 0.3))
@@ -319,7 +335,7 @@ def main(argv=None):
 
     def write_loads():
         res = dict(condition=dict(alt=a.alt, mach=a.mach, aoa=a.aoa, V=V, q=q, p=p, rho=rho, T=T),
-                   geometry=dict(ring=a.ring, sl_cant=a.sl_cant, vac_cant=a.vac_cant, gap=a.gap),
+                   geometry=dict(ring=a.ring, sl_cant=a.sl_cant, vac_cant=a.vac_cant, gap=a.gap, fins=a.fins),
                    grid=dict(h=a.h, ring=a.ring, ring_h=a.ring_h, wall_h=a.wall_h,
                              cells=int(sum(np.prod(g_.n) for g_ in grids)), steps=s.step_count,
                              wall_s=time.time() - t0, solver="explicit time-accurate"),

@@ -29,6 +29,13 @@ class StarshipParams:
     aft_flaps: tuple = (2.5, 11.5, 3.6, 0.35)
     fwd_flaps: tuple = (35.0, 41.5, 2.4, 0.3)
     flap_azimuths: tuple = (90.0, 270.0)     # body-frame angles of the flap pairs (deg)
+    # flap planform (photos): the root chord along the hull, a shorter tip chord at the aft end
+    # of the root, the forward edge swept back. Tip chord / root chord, aft and forward flaps.
+    flap_taper: tuple = (0.55, 0.45)
+    flap_shape: str = "tapered"              # 'tapered' | 'box' (the earlier plates)
+    # hinge fairings along each flap root, and the side aerocovers joining the aft and forward
+    # flaps along the barrel: (radius of the fairing, aerocover standoff from the hull, width)
+    flap_hinge: tuple = (0.35, 0.45, 0.6)
     # hot-stage ring (part of the booster): vented shell between the tank top and x_aft
     ring_x0: float = 68.3
     ring_bands: float = 0.5            # solid band height at the bottom and top of the ring
@@ -136,15 +143,55 @@ def starship_sdf(X, Y, Z, P: StarshipParams = StarshipParams()):
                                      e["exit"][1], e["exit"][2]))
         else:
             parts.append(g.frustum_axis(X, Y, Z, e["exit"], ax_, e["exit_r"], e["top_r"], e["length"]))
-    # flaps (radial plates)
-    for (x0, x1, reach, th), r_at in ((P.aft_flaps, None), (P.fwd_flaps, "nose")):
+    # flaps
+    parts += _flaps(X, Y, Z, P, xs)
+    return g.union(*parts)
+
+
+def _flaps(X, Y, Z, P: StarshipParams, xs):
+    """The four flaps (tapered, swept plates on the hull), their hinge fairings and the side
+    aerocovers between the aft and forward flaps."""
+    R = P.radius
+    out = []
+    rf, ac_h, ac_w = P.flap_hinge
+    for (x0, x1, reach, th), r_at, taper in ((P.aft_flaps, None, P.flap_taper[0]),
+                                            (P.fwd_flaps, "nose", P.flap_taper[1])):
         for az in P.flap_azimuths:
             th_ = np.radians(az)
-            xc = xs + 0.5 * (x0 + x1)
+            r, t = g.radial_frame(Y, Z, th_)
             rbase = R if r_at is None else float(ogive_radius(0.5 * (x0 + x1) - P.barrel_length, R, P.nose_length))
-            parts.append(g.radial_box(X, Y, Z, th_, xc, rbase + 0.5 * reach - 0.2, 0.5 * (x1 - x0),
-                                      0.5 * reach + 0.2, 0.5 * th))
-    return g.union(*parts)
+            if P.flap_shape == "box":
+                out.append(g.box_local(X - (xs + 0.5 * (x0 + x1)), r - (rbase + 0.5 * reach - 0.2), t,
+                                       0.5 * (x1 - x0), 0.5 * reach + 0.2, 0.5 * th))
+                continue
+            a0, a1 = xs + x0, xs + x1
+            tip0 = a1 - taper * (a1 - a0)
+            # planform in the (x, r) plane: root along the hull (from just inside it), tip shorter
+            if r_at is None:
+                ra0 = ra1 = R
+            else:                          # on the nose: the root follows the ogive at both ends
+                ra0 = float(ogive_radius(x0 - P.barrel_length, R, P.nose_length))
+                ra1 = float(ogive_radius(x1 - P.barrel_length, R, P.nose_length))
+            V = np.array([[a0, ra0 - 0.25], [a1, ra1 - 0.25], [a1, rbase + reach], [tip0, rbase + reach]])
+            box = (np.abs(X - 0.5 * (a0 + a1)) < 0.5 * (a1 - a0) + 1.0) & (r > rbase - 1.5) & \
+                (r < rbase + reach + 1.5) & (np.abs(t) < 2.0)
+            d = np.full(np.shape(X), 1.0e3)
+            if np.any(box):
+                pl_ = _convex_sdf_2d(X[box], r[box], V)
+                d[box] = np.maximum(pl_, np.abs(t[box]) - 0.5 * th)
+            d = np.where(box, d, np.maximum(np.abs(t) - 2.0, 1.0))
+            out.append(d)
+            # hinge fairing: a round bar along the root
+            fair = np.maximum(np.sqrt((r - (rbase + 0.1)) ** 2 + t ** 2) - rf, np.abs(X - 0.5 * (a0 + a1)) - 0.5 * (a1 - a0))
+            out.append(fair)
+    # side aerocovers along the barrel between the flap pairs (where the hull is cylindrical)
+    xa = xs + P.aft_flaps[1]
+    xb = min(xs + P.fwd_flaps[0], xs + P.barrel_length)
+    if xb > xa:
+        for az in P.flap_azimuths:
+            out.append(g.radial_box(X, Y, Z, np.radians(az), 0.5 * (xa + xb), R + 0.5 * ac_h - 0.1, 0.5 * (xb - xa),
+                                    0.5 * ac_h + 0.1, 0.5 * ac_w))
+    return out
 
 
 def truss_tubes(P: StarshipParams = StarshipParams()):

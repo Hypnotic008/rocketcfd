@@ -113,11 +113,22 @@ def super_heavy_sdf(X, Y, Z, P: SuperHeavyParams = SuperHeavyParams()):
     slope = (P.skirt_bottom_x - P.plate_center_x) / R
     plate = (P.plate_center_x + slope * rho - X) / np.sqrt(1 + slope ** 2)
     parts.append(g.intersect(plate, g.cylinder_x(X, Y, Z, R, P.plate_center_x - 0.5, P.skirt_bottom_x + 0.5)))
-    # 33 Raptor 3 bells + powerheads up to the plate
-    for y, z, xe in engine_positions(P):
-        xt = xe + P.bell_length
-        parts.append(g.frustum_x(X, Y, Z, P.bell_exit_radius, P.bell_top_radius, xe, xt, y, z))
-        parts.append(g.cylinder_x(X, Y, Z, P.powerhead_radius, xt - 0.05, P.skirt_bottom_x + 0.1, y, z))
+    # 33 Raptor 3 bells + powerheads up to the plate: evaluated only near the engine end (they
+    # were most of the cost of the whole SDF on grids around the top of the stack)
+    X_ = np.asarray(X)
+    near = X_ < P.skirt_bottom_x + 1.5
+    eng = np.full(np.shape(X_), 1.0e3)
+    if np.any(near):
+        Xn, Yn, Zn = (np.asarray(a_)[near] if np.ndim(a_) else a_ for a_ in (X, Y, Z))
+        en = np.full(Xn.shape, 1.0e3)
+        for y, z, xe in engine_positions(P):
+            xt = xe + P.bell_length
+            en = np.minimum(en, g.frustum_x(Xn, Yn, Zn, P.bell_exit_radius, P.bell_top_radius, xe, xt, y, z))
+            en = np.minimum(en, g.cylinder_x(Xn, Yn, Zn, P.powerhead_radius, xt - 0.05, P.skirt_bottom_x + 0.1, y, z))
+        eng[near] = en
+    # far from the engine end the bound must not undercut the true distance to them
+    eng = np.where(near, eng, np.maximum(X_ - (P.skirt_bottom_x + 0.1), 1.0))
+    parts.append(eng)
     # chines
     for az, x0, x1 in P.chines:
         th = _az(az)
@@ -239,6 +250,36 @@ def _grid_fin_cad(X, Y, Z, P, theta, delta):
     # non-uniform scale: distance scaled by the smallest factor stays a valid lower bound
     out[near] = min(sx, sy, sz) * sdf(a2[near] / sx, t2[near] / sy, (r[near] - root) / sz)
     return out
+
+
+def grid_fin_cad_meshes(P: SuperHeavyParams = SuperHeavyParams()):
+    """The three grid fins as CatchSim's CAD triangles (the real lattice), placed as in the SDF:
+    [(points (N, 3), triangles (M, 3))], for pictures and films."""
+    tris = np.fromfile(P.fin_cad_path, dtype="<i2").reshape(-1, 3, 3).astype(float) * 0.001
+    sx, sy, sz = P.fin_scale
+    root = P.radius + P.fin_root_x_offset
+    out = []
+    for k, az in enumerate(P.fin_azimuths):
+        th = _az(az)
+        d = np.radians(P.fin_deflection_deg[k])
+        a, t, rr = tris[..., 0] * sx, tris[..., 1] * sy, tris[..., 2] * sz
+        a2, t2 = a * np.cos(d) - t * np.sin(d), a * np.sin(d) + t * np.cos(d)   # inverse of the SDF's rotation
+        r = root + rr
+        c, s_ = np.cos(th), np.sin(th)
+        X = P.fin_x_center + a2
+        Y = r * c - t2 * s_
+        Z = r * s_ + t2 * c
+        pts = np.stack([X, Y, Z], -1).reshape(-1, 3)
+        out.append((pts, np.arange(len(pts)).reshape(-1, 3)))
+    return out
+
+
+def grid_fins_sdf(X, Y, Z, P: SuperHeavyParams = SuperHeavyParams()):
+    """The three grid fins alone (with the CAD fin models), e.g. for their own surface data."""
+    if P.fin_model not in ("cad", "cad_filled"):
+        return np.full(np.shape(X), 1.0e3)
+    return g.union(*[_grid_fin_cad(X, Y, Z, P, _az(az), np.radians(P.fin_deflection_deg[k]))
+                     for k, az in enumerate(P.fin_azimuths)])
 
 
 def v3_params(**kw):

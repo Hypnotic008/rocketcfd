@@ -236,34 +236,86 @@ PLATE = Case(
     ])
 
 
+def _hs_fields():
+    G1, G2, G3, G4, G5, G6 = ("Flight condition", "Geometry", "Engines", "Grid", "Solver", "Output")
+    return [
+        Field("mach", "Mach number", "float", 4.5, "Staging Mach number.", G1, lo=0.5, hi=10, step=0.5),
+        Field("alt", "Altitude [m]", "float", 65000.0, "Staging altitude (~65 km on the V2 / V3 flights).", G1,
+              lo=0, hi=90000, step=1000, decimals=0),
+        Field("aoa", "Angle of attack [deg]", "float", 0.0, "", G1, lo=0, hi=20, step=1, advanced=True),
+        Field("ring", "Hot stage", "choice", "v3", "v3: the V3 truss of round tubes and the dome's protection "
+              "plates (photos). vented: the earlier ring with straight struts.", G2, choices=["v3", "vented"]),
+        Field("fins", "Booster grid fins", "choice", "cad_filled", "CatchSim's grid-fin CAD (solid at these grid "
+              "sizes) and their pods, 4-7 m below the hot stage. none: the bare booster tube.", G2,
+              choices=["cad_filled", "none"]),
+        Field("gap", "Separation gap [m]", "float", 0.0, "The ship this far above the hot stage: a frozen moment "
+              "of the separation (the truss stays with the booster).", G2, lo=0, hi=30, step=1, decimals=1),
+        Field("sl-cant", "Sea-level engine cant [deg]", "float", 0.0, "Sea-level Raptors swung outward about their "
+              "gimbal points (bell and plume).", G3, lo=-15, hi=15, step=1, decimals=1),
+        Field("vac-cant", "Vacuum engine cant [deg]", "float", 0.0, "", G3, lo=-15, hi=15, step=1, decimals=1,
+              advanced=True),
+        Field("ship-engines", "Ship engines", "choice", "all", "", G3, choices=["all", "sea-level", "none"]),
+        Field("booster-engines", "Booster engines still firing", "choice", "centre", "", G3,
+              choices=["centre", "inner", "none"]),
+        Field("booster-throttle", "Booster throttle", "float", 1.0, "", G3, lo=0.4, hi=1.0, step=0.05,
+              advanced=True),
+        Field("ignition", "Ignition ramp [s]", "float", 0.02, "Chamber pressure ramp of each engine: the exit "
+              "velocity is the full one at once, mass flow and thrust rise over this time.", G3, lo=0.0, hi=1.0,
+              step=0.005, decimals=3),
+        Field("vac-delay", "Vacuum engines start after [s]", "float", 0.02, "Staggered start: the sea-level Raptors "
+              "first, the vacuum Raptors this much later (0 = all six together).", G3, lo=0.0, hi=1.0, step=0.005,
+              decimals=3, always=True),
+        Field("h", "Cell size near the stack [m]", "float", 0.4, "Base grid round the whole stack.", G4,
+              lo=0.05, hi=2, step=0.05, always=True),
+        Field("ring-h", "Hot-stage cylinder cell size [m]", "float", 0.06, "Refines a cylinder (6 m radius) from "
+              "below the dome to above the ship's engines: the gap, the plume and the venting (0 = off).", G4,
+              lo=0.0, hi=0.5, step=0.01, always=True),
+        Field("wall-h", "Wall shell cell size [m]", "float", 0.035, "A finer shell on the dome, plates, truss and "
+              "ship's aft end (0 = off). This sets the wall pressure / temperature resolution.", G4,
+              lo=0.0, hi=0.2, step=0.005, always=True),
+        Field("wall-shell", "Wall shell thickness [m]", "float", 0.25, "", G4, lo=0.05, hi=1.0, step=0.05),
+        Field("fin-h", "Grid-fin cell size [m]", "float", 0.0, "Refine round the grid fins (0 = off; 0.1 adds "
+              "~0.1 M cells).", G4, lo=0.0, hi=0.5, step=0.02),
+        Field("wall-box", "Wall patch tile [cells]", "int", 64, "Larger: fewer patches (less overhead), a few more "
+              "cells.", G4, lo=16, hi=128, step=16, advanced=True),
+        Field("time", "Physical time [s]", "float", 0.08, "Flow time to simulate. Leave ~40 ms after all six "
+              "engines reach full thrust.", G5, lo=0.001, hi=5, step=0.01, always=True),
+        Field("cfl", "CFL", "float", 0.6, "", G5, lo=0.1, hi=0.9, step=0.05, advanced=True),
+        Field("no-tracer", "No exhaust tracer", "bool", False, "Saves ~25 % GPU memory; gas temperatures then "
+              "estimate the exhaust share from the total enthalpy.", G5, advanced=True),
+        Field("checkpoint-min", "Checkpoint every [min]", "float", 30.0, "", G5, lo=0, hi=600, step=10,
+              decimals=0, advanced=True),
+        Field("resume", "Resume this run", "bool", False, "Continue the run in the results folder from its last "
+              "checkpoint (same settings).", G5),
+        Field("snapshots", "Snapshots for movies", "int", 200, "", G6, lo=0, hi=5000, step=50, always=True),
+        Field("snap-volume", "3-D snapshot stride", "int", 2, "", G6, lo=0, hi=8, always=True),
+        Field("probes", "Probe points", "bool", True, "", G6),
+        Field("out", "Results folder", "text", "results/hot_staging_v2", "", G6, always=True),
+    ]
+
+
 HOT_STAGING = Case(
     "Hot staging - Starship lights on the booster",
     "cases/hot_staging.py",
-    "Starship's engines ignite while it sits on the booster's vented interstage: the plumes hit the "
-    "booster's dome and blow out through the vents. Time-accurate, with an ignition ramp; made for "
-    "movies (snapshots) and pressure histories (probes). Approximate public dimensions.",
-    [
-        Field("mach", "Mach number", "float", 4.5, "", "Flight condition", lo=0.5, hi=10, step=0.5),
-        Field("alt", "Altitude [m]", "float", 65000.0, "", "Flight condition", lo=0, hi=90000, step=1000, decimals=0),
-        Field("aoa", "Angle of attack [deg]", "float", 0.0, "", "Flight condition", lo=0, hi=20, step=1),
-        Field("ship-engines", "Ship engines", "choice", "all", "", "Engines", choices=["all", "sea-level", "none"]),
-        Field("booster-engines", "Booster engines still firing", "choice", "centre", "", "Engines",
-              choices=["centre", "inner", "none"]),
-        Field("ignition", "Ignition ramp [s]", "float", 0.02, "", "Engines", lo=0.0, hi=1.0, step=0.005, decimals=3),
-        Field("h", "Cell size near the stack [m]", "float", 0.5, "", "Grid", lo=0.05, hi=2, step=0.05),
-        Field("ring-h", "Interstage refinement [m]", "float", 0.0, "Cell size in a block around the hot-stage ring "
-              "(0 = off), e.g. 0.1.", "Grid", lo=0.0, hi=0.5, step=0.02),
-        Field("time", "Physical time [s]", "float", 0.15, "", "Solver", lo=0.001, hi=5, step=0.05),
-        Field("cfl", "CFL", "float", 0.6, "", "Solver", lo=0.1, hi=0.9, step=0.05, advanced=True),
-        Field("snapshots", "Snapshots for movies", "int", 0, "", "Output", lo=0, hi=5000, step=50),
-        Field("snap-volume", "3-D snapshot stride", "int", 0, "", "Output", lo=0, hi=8),
-        Field("probes", "Probe points", "bool", False, "", "Output"),
-        Field("out", "Results folder", "text", "results/hot_staging", "", "Output", always=True),
-    ],
-    presets={"Quick test (coarse, 50 ms)": dict(h=1.0, time=0.05, snapshots=20, **{"snap-volume": 1}, probes=True),
-             "Movie (fine interstage, 0.25 s)": dict(h=0.4, time=0.25, snapshots=150, probes=True,
-                                                     **{"ring-h": 0.1, "snap-volume": 1})},
-    dry_run=True, gpu_minutes="minutes (quick test) to ~1-2 h (movie)")
+    "Starship's six Raptor 3s light while it sits on the V3 hot stage: the plumes hit the booster's dome "
+    "and protection plates and vent between the truss tubes. Raptor 3 nozzles sized to the rated thrust, "
+    "exhaust tracer, gas pressure and temperature on every part, report and cutaway film.",
+    _hs_fields(),
+    presets={
+        "Preview (~3.5 M cells, minutes)": {"ring-h": 0.1, "wall-h": 0.0, "time": 0.03, "snapshots": 60,
+                                            "out": "results/hot_staging_preview"},
+        "Main run, 6 GB card (27.7 M cells, ~4.5 GB)": {},
+        "Sea-level engines canted 10 deg": {"sl-cant": 10.0, "out": "results/hot_staging_cant10"},
+        "Separation, 2 m gap (frozen moment)": {"gap": 2.0, "sl-cant": 10.0, "time": 0.02, "ignition": 0.001,
+                                                 "vac-delay": 0.0, "snapshots": 40,
+                                                 "out": "results/hot_staging_gap2"},
+        "Separation, 6 m gap (frozen moment)": {"gap": 6.0, "time": 0.02, "ignition": 0.001, "vac-delay": 0.0,
+                                                 "snapshots": 40, "out": "results/hot_staging_gap6"},
+        "Quick CPU test (very coarse)": {"h": 1.0, "ring-h": 0.25, "wall-h": 0.125, "wall-shell": 0.3,
+                                         "time": 0.003, "ignition": 0.001, "vac-delay": 0.0005, "snapshots": 6,
+                                         "out": "results/hot_staging_test"},
+    },
+    dry_run=True, gpu_minutes="preview ~15 min; main run 3-5 h on a 6 GB laptop GPU (checkpoints every 30 min)")
 
 
 REENTRY = Case(

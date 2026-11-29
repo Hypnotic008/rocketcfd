@@ -115,8 +115,8 @@ def vertex_areas(v, f):
 
 
 def part_meshes(S, PB, h=0.04, verbose=True):
-    """{name: dict(v, f, sdf)} for the dome, each protection plate, the truss and the ship's aft
-    end. S: StarshipParams, PB: SuperHeavyParams (dome position)."""
+    """{name: dict(v, f, sdf)} for the dome, each protection plate, the truss, the ship's aft end
+    and (with the CAD fin models) the booster's grid fins. S: StarshipParams, PB: SuperHeavyParams."""
     from .vehicles import starship as st
     from .vehicles.super_heavy import super_heavy_sdf
     x0, rise, R = PB.tank_top_x, PB.dome_rise, S.radius
@@ -142,6 +142,13 @@ def part_meshes(S, PB, h=0.04, verbose=True):
     ship = lambda X, Y, Z: np.maximum(st.starship_sdf(X, Y, Z, S), X - (xa + S.skirt_height + 0.6))
     v, f = _march(ship, (xa - 0.6, -R - 0.5, -R - 0.5), (xa + S.skirt_height + 0.7, R + 0.5, R + 0.5), h)
     out["ship aft"] = dict(v=v, f=f, sdf=lambda X, Y, Z: st.starship_sdf(X, Y, Z, S))
+    if getattr(PB, "fin_model", "none") in ("cad", "cad_filled"):
+        from .vehicles.super_heavy import grid_fins_sdf
+        fs_ = lambda X, Y, Z: grid_fins_sdf(X, Y, Z, PB)
+        ext = PB.radius + 4.6
+        v, f = _march(fs_, (PB.fin_x_center - 0.6, -ext, -ext), (PB.fin_x_center + 0.6, ext, ext), h)
+        if len(v):
+            out["grid fins"] = dict(v=v, f=f, sdf=fs_)
     if verbose:
         print("hot-stage surfaces: " + ", ".join(f"{k} {len(p['v'])}" for k, p in out.items()) + " vertices")
     return out

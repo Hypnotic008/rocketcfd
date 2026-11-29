@@ -7,39 +7,164 @@ from PySide6 import QtCore, QtGui, QtWidgets
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 RESULTS = os.path.join(ROOT, "results")
 
+# Theme: a deep blue-grey base, one accent (sky blue) for selection and primary actions, warm
+# amber for "running", green / red only for status. Cards are slightly lighter panels with soft
+# borders; type is set in three sizes (page title, section title, body / hint).
+C = dict(bg="#0f1318", panel="#161b22", card="#1b2129", card2="#212833", line="#2a323d", line2="#364150",
+         text="#e6ebf2", text2="#aeb8c6", muted="#7d8896", accent="#4ea8ff", accent2="#2f86e0",
+         ok="#3fbf7f", warn="#f2a640", bad="#e5534b", violet="#a78bfa")
+
 DARK_QSS = """
-QWidget { background: #1e2228; color: #d8dee9; font-size: 10pt; }
-QMainWindow::separator { background: #2b3038; width: 3px; }
-QGroupBox { border: 1px solid #39404b; border-radius: 6px; margin-top: 14px; padding: 8px 6px 6px 6px; }
-QGroupBox::title { subcontrol-origin: margin; left: 10px; padding: 0 4px; color: #88c0d0; font-weight: bold; }
-QPushButton { background: #2f3540; border: 1px solid #434c5e; border-radius: 5px; padding: 5px 12px; }
-QPushButton:hover { background: #3b4252; }
-QPushButton:pressed { background: #4c566a; }
-QPushButton:disabled { color: #6b7280; }
-QPushButton#primary { background: #2e6f9e; border-color: #3b88c0; color: white; font-weight: bold; }
-QPushButton#primary:hover { background: #3b88c0; }
-QPushButton#danger { background: #8f3a3a; border-color: #b04545; color: white; }
-QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox, QPlainTextEdit, QListWidget, QTableWidget, QTextBrowser {
-    background: #262b33; border: 1px solid #3b4250; border-radius: 4px; padding: 3px; selection-background-color: #3b6e95; }
-QComboBox QAbstractItemView { background: #262b33; }
-QTabBar::tab { background: #262b33; padding: 6px 14px; border: 1px solid #39404b; border-bottom: none;
-               border-top-left-radius: 5px; border-top-right-radius: 5px; }
-QTabBar::tab:selected { background: #2f3540; color: #88c0d0; }
-QListWidget#nav { background: #171a1f; border: none; font-size: 11pt; }
-QListWidget#nav::item { padding: 12px 10px; }
-QListWidget#nav::item:selected { background: #2e3440; color: #88c0d0; border-left: 3px solid #88c0d0; }
-QProgressBar { border: 1px solid #3b4250; border-radius: 4px; text-align: center; background: #262b33; }
-QProgressBar::chunk { background: #3b88c0; border-radius: 3px; }
-QSlider::groove:horizontal { height: 4px; background: #3b4250; border-radius: 2px; }
-QSlider::handle:horizontal { background: #88c0d0; width: 14px; margin: -6px 0; border-radius: 7px; }
-QCheckBox::indicator { width: 15px; height: 15px; border: 1px solid #6b7486; border-radius: 3px; background: #262b33; }
-QCheckBox::indicator:checked { background: #3b88c0; border-color: #88c0d0; }
-QToolTip { background: #2e3440; color: #eceff4; border: 1px solid #4c566a; }
-QHeaderView::section { background: #2b3038; padding: 4px; border: none; }
-QScrollArea { border: none; }
-QLabel#hint { color: #8a93a3; font-size: 9pt; }
-QLabel#title { font-size: 15pt; font-weight: bold; color: #eceff4; }
-"""
+QWidget { background: %(bg)s; color: %(text)s; font-size: 10pt; }
+QMainWindow, QStackedWidget { background: %(bg)s; }
+QMainWindow::separator { background: %(line)s; width: 2px; }
+QFrame#sidebar { background: %(panel)s; border-right: 1px solid %(line)s; }
+QLabel#brand { font-size: 15pt; font-weight: 700; color: %(text)s; background: transparent; }
+QLabel#brandsub { font-size: 8.5pt; color: %(muted)s; background: transparent; }
+QLabel#navsection { font-size: 8pt; font-weight: 700; color: %(muted)s; letter-spacing: 1px; background: transparent;
+                    padding: 10px 14px 2px 14px; }
+QListWidget#nav { background: transparent; border: none; font-size: 10.5pt; outline: 0; }
+QListWidget#nav::item { padding: 9px 10px; margin: 1px 8px; border-radius: 8px; color: %(text2)s; }
+QListWidget#nav::item:hover { background: %(card)s; color: %(text)s; }
+QListWidget#nav::item:selected { background: #1d3a5c; color: #ffffff; }
+QFrame#card { background: %(card)s; border: 1px solid %(line)s; border-radius: 12px; }
+QFrame#card QLabel, QFrame#card QCheckBox { background: transparent; }
+QFrame#hero { border: 1px solid %(line)s; border-radius: 14px;
+              background: qlineargradient(x1:0, y1:0, x2:1, y2:1, stop:0 #13263d, stop:0.55 #161d27, stop:1 #241a33); }
+QFrame#hero QLabel { background: transparent; }
+QLabel#pagetitle { font-size: 18pt; font-weight: 700; color: %(text)s; background: transparent; }
+QLabel#title { font-size: 15pt; font-weight: 700; color: %(text)s; }
+QLabel#section { font-size: 11pt; font-weight: 700; color: %(text)s; background: transparent; }
+QLabel#hint { color: %(muted)s; font-size: 9pt; background: transparent; }
+QLabel#big { font-size: 20pt; font-weight: 700; color: %(text)s; background: transparent; }
+QLabel#pill { background: #1d3a5c; color: #cfe6ff; border-radius: 9px; padding: 2px 9px; font-size: 8.5pt; }
+QLabel#pillok { background: #173d2c; color: #a6f0c6; border-radius: 9px; padding: 2px 9px; font-size: 8.5pt; }
+QLabel#pillwarn { background: #47341a; color: #ffd8a0; border-radius: 9px; padding: 2px 9px; font-size: 8.5pt; }
+QLabel#pillbad { background: #4a2020; color: #ffb4ae; border-radius: 9px; padding: 2px 9px; font-size: 8.5pt; }
+QGroupBox { background: %(card)s; border: 1px solid %(line)s; border-radius: 10px; margin-top: 18px;
+            padding: 12px 10px 8px 10px; }
+QGroupBox::title { subcontrol-origin: margin; left: 12px; padding: 0 6px; color: %(accent)s; font-weight: 700; }
+QGroupBox QLabel, QGroupBox QCheckBox { background: transparent; }
+QPushButton { background: %(card2)s; border: 1px solid %(line2)s; border-radius: 8px; padding: 6px 14px;
+              color: %(text)s; }
+QPushButton:hover { background: #2a3340; border-color: #4a5668; }
+QPushButton:pressed { background: #323d4c; }
+QPushButton:disabled { color: #5d6774; border-color: %(line)s; }
+QPushButton#primary { background: %(accent2)s; border-color: %(accent)s; color: white; font-weight: 700; }
+QPushButton#primary:hover { background: %(accent)s; }
+QPushButton#danger { background: #5b2424; border-color: %(bad)s; color: #ffd6d3; }
+QPushButton#danger:hover { background: #7a2e2e; }
+QPushButton#tile { background: %(card)s; border: 1px solid %(line)s; border-radius: 12px; padding: 14px;
+                   text-align: left; font-size: 10.5pt; }
+QPushButton#tile:hover { background: %(card2)s; border-color: %(accent2)s; }
+QLineEdit, QSpinBox, QDoubleSpinBox, QComboBox, QPlainTextEdit, QTableWidget, QTextBrowser, QListWidget {
+    background: #121820; border: 1px solid %(line2)s; border-radius: 7px; padding: 4px 6px;
+    selection-background-color: #1d3a5c; }
+QLineEdit:focus, QSpinBox:focus, QDoubleSpinBox:focus, QComboBox:focus { border-color: %(accent)s; }
+QComboBox::drop-down { border: none; width: 22px; }
+QComboBox QAbstractItemView { background: %(card)s; border: 1px solid %(line2)s; selection-background-color: #1d3a5c; }
+QListWidget#cases { background: transparent; border: none; outline: 0; }
+QListWidget#cases::item { border: 1px solid %(line)s; border-radius: 10px; margin: 3px 2px; background: %(card)s; }
+QListWidget#cases::item:selected { border: 1px solid %(accent)s; background: #172a40; }
+QListWidget#cases::item:hover { background: %(card2)s; }
+QTabWidget::pane { border: 1px solid %(line)s; border-radius: 8px; top: -1px; background: %(card)s; }
+QTabBar::tab { background: transparent; padding: 7px 16px; border: none; color: %(text2)s; margin-right: 2px; }
+QTabBar::tab:selected { color: %(text)s; border-bottom: 2px solid %(accent)s; }
+QTabBar::tab:hover { color: %(text)s; }
+QProgressBar { border: 1px solid %(line2)s; border-radius: 7px; text-align: center; background: #121820;
+               height: 16px; color: %(text)s; }
+QProgressBar::chunk { border-radius: 6px;
+    background: qlineargradient(x1:0, y1:0, x2:1, y2:0, stop:0 %(accent2)s, stop:1 %(violet)s); }
+QSlider::groove:horizontal { height: 4px; background: %(line2)s; border-radius: 2px; }
+QSlider::handle:horizontal { background: %(accent)s; width: 14px; margin: -6px 0; border-radius: 7px; }
+QCheckBox::indicator { width: 16px; height: 16px; border: 1px solid #5d6878; border-radius: 4px; background: #121820; }
+QCheckBox::indicator:checked { background: %(accent2)s; border-color: %(accent)s; }
+QToolTip { background: %(card2)s; color: %(text)s; border: 1px solid %(line2)s; padding: 4px; }
+QHeaderView::section { background: %(card2)s; padding: 6px; border: none; color: %(text2)s; font-weight: 700; }
+QTableWidget { gridline-color: %(line)s; }
+QScrollArea { border: none; background: transparent; }
+QScrollBar:vertical { background: transparent; width: 10px; margin: 2px; }
+QScrollBar::handle:vertical { background: %(line2)s; border-radius: 4px; min-height: 30px; }
+QScrollBar::add-line, QScrollBar::sub-line { height: 0; width: 0; }
+QScrollBar:horizontal { background: transparent; height: 10px; margin: 2px; }
+QScrollBar::handle:horizontal { background: %(line2)s; border-radius: 4px; min-width: 30px; }
+QStatusBar { background: %(panel)s; color: %(muted)s; border-top: 1px solid %(line)s; }
+QSplitter::handle { background: %(line)s; }
+""" % C
+
+
+def card(parent=None, name="card"):
+    """A rounded panel; returns (frame, its QVBoxLayout)."""
+    f = QtWidgets.QFrame(parent)
+    f.setObjectName(name)
+    lay = QtWidgets.QVBoxLayout(f)
+    lay.setContentsMargins(16, 14, 16, 14)
+    lay.setSpacing(8)
+    return f, lay
+
+
+def label(text, name=None, wrap=False):
+    lab = QtWidgets.QLabel(text)
+    if name:
+        lab.setObjectName(name)
+    lab.setWordWrap(wrap)
+    return lab
+
+
+def pill(text, kind=""):
+    return label(text, "pill" + kind)
+
+
+def nav_icon(kind, color="#aeb8c6", size=20):
+    """Small line icons for the sidebar, drawn with QPainter (no image files)."""
+    pm = QtGui.QPixmap(size, size)
+    pm.fill(QtCore.Qt.transparent)
+    p = QtGui.QPainter(pm)
+    p.setRenderHint(QtGui.QPainter.Antialiasing)
+    pen = QtGui.QPen(QtGui.QColor(color), 1.7)
+    pen.setCapStyle(QtCore.Qt.RoundCap)
+    pen.setJoinStyle(QtCore.Qt.RoundJoin)
+    p.setPen(pen)
+    s = size
+    if kind == "home":
+        p.drawPolyline(QtGui.QPolygonF([QtCore.QPointF(3, 10), QtCore.QPointF(s / 2, 3), QtCore.QPointF(s - 3, 10)]))
+        p.drawRect(QtCore.QRectF(5, 9, s - 10, s - 12))
+    elif kind == "new":
+        p.drawEllipse(QtCore.QRectF(3, 3, s - 6, s - 6))
+        p.drawLine(QtCore.QPointF(s / 2, 7), QtCore.QPointF(s / 2, s - 7))
+        p.drawLine(QtCore.QPointF(7, s / 2), QtCore.QPointF(s - 7, s / 2))
+    elif kind == "run":
+        p.drawPolygon(QtGui.QPolygonF([QtCore.QPointF(6, 4), QtCore.QPointF(s - 4, s / 2), QtCore.QPointF(6, s - 4)]))
+    elif kind == "cube":
+        p.drawPolygon(QtGui.QPolygonF([QtCore.QPointF(s / 2, 3), QtCore.QPointF(s - 3, 7), QtCore.QPointF(s - 3, s - 6),
+                                       QtCore.QPointF(s / 2, s - 2), QtCore.QPointF(3, s - 6), QtCore.QPointF(3, 7)]))
+        p.drawLine(QtCore.QPointF(3, 7), QtCore.QPointF(s / 2, 11))
+        p.drawLine(QtCore.QPointF(s - 3, 7), QtCore.QPointF(s / 2, 11))
+        p.drawLine(QtCore.QPointF(s / 2, 11), QtCore.QPointF(s / 2, s - 2))
+    elif kind == "flame":
+        path = QtGui.QPainterPath()
+        path.moveTo(s / 2, 2)
+        path.cubicTo(s - 2, 8, s - 3, s - 3, s / 2, s - 2)
+        path.cubicTo(3, s - 3, 2, 9, s / 2, 2)
+        p.drawPath(path)
+        p.drawEllipse(QtCore.QRectF(s / 2 - 3, s - 9, 6, 6))
+    elif kind == "chart":
+        p.drawPolyline(QtGui.QPolygonF([QtCore.QPointF(3, s - 4), QtCore.QPointF(8, 10), QtCore.QPointF(12, 13),
+                                        QtCore.QPointF(s - 3, 4)]))
+        p.drawLine(QtCore.QPointF(3, s - 3), QtCore.QPointF(s - 3, s - 3))
+    elif kind == "film":
+        p.drawRoundedRect(QtCore.QRectF(3, 5, s - 6, s - 10), 2, 2)
+        p.drawPolygon(QtGui.QPolygonF([QtCore.QPointF(8, 8), QtCore.QPointF(13, s / 2), QtCore.QPointF(8, s - 8)]))
+    elif kind == "help":
+        p.drawEllipse(QtCore.QRectF(3, 3, s - 6, s - 6))
+        p.drawArc(QtCore.QRectF(7, 6, 6, 6), 30 * 16, 220 * 16)
+        p.drawPoint(QtCore.QPointF(s / 2, s - 6))
+    elif kind == "globe":
+        p.drawEllipse(QtCore.QRectF(3, 3, s - 6, s - 6))
+        p.drawEllipse(QtCore.QRectF(s / 2 - 3, 3, 6, s - 6))
+        p.drawLine(QtCore.QPointF(3, s / 2), QtCore.QPointF(s - 3, s / 2))
+    p.end()
+    return QtGui.QIcon(pm)
 
 
 def settings():
@@ -84,7 +209,7 @@ def mpl_canvas(dark=True):
     matplotlib.use("QtAgg")
     from matplotlib.backends.backend_qtagg import FigureCanvasQTAgg, NavigationToolbar2QT
     from matplotlib.figure import Figure
-    fig = Figure(figsize=(6, 4), dpi=100, facecolor="#1e2228" if dark else "white")
+    fig = Figure(figsize=(6, 4), dpi=100, facecolor=C["card"] if dark else "white")
     canvas = FigureCanvasQTAgg(fig)
     w = QtWidgets.QWidget()
     lay = QtWidgets.QVBoxLayout(w)
@@ -97,14 +222,14 @@ def mpl_canvas(dark=True):
 def style_axes(ax, dark=True):
     if not dark:
         return ax
-    ax.set_facecolor("#232830")
+    ax.set_facecolor("#121820")
     for s in ax.spines.values():
-        s.set_color("#5c6370")
-    ax.tick_params(colors="#c8ccd4")
-    ax.xaxis.label.set_color("#d8dee9")
-    ax.yaxis.label.set_color("#d8dee9")
-    ax.title.set_color("#eceff4")
-    ax.grid(True, color="#3b4250", lw=0.6, alpha=0.8)
+        s.set_color(C["line2"])
+    ax.tick_params(colors=C["text2"])
+    ax.xaxis.label.set_color(C["text2"])
+    ax.yaxis.label.set_color(C["text2"])
+    ax.title.set_color(C["text"])
+    ax.grid(True, color=C["line"], lw=0.6, alpha=0.9)
     return ax
 
 

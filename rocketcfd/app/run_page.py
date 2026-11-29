@@ -12,6 +12,8 @@ from .common import ROOT, hint, mpl_canvas, new_process, python_exe, style_axes
 RE_MAX = re.compile(r"up to (\d+) (?:iterations|steps)")
 RE_RES = re.compile(r"^(?:iter|step)\s+(\d+).*?res\(rho\) = ([0-9.eE+-]+)")
 RE_TGV = re.compile(r"t\s+([\d.]+)\s+Ek\s+([\d.]+)")
+# hot staging progress line: "step  1234  t =  12.34 ms  engines ... ship  +12.3 kN, booster  -4.5 kN  (600 s, ~1.2 h to go)"
+RE_HS = re.compile(r"t =\s+([\d.]+) ms.*?ship\s+([+-]?[\d.]+) kN, booster\s+([+-]?[\d.]+) kN\s+\((\d+) s, ~([\d.]+) (h|min) to go\)")
 COEF_KEYS = ("CD", "CL", "CN", "CS", "C_restore", "C_roll", "CY", "Cm", "Cn")
 
 
@@ -35,6 +37,15 @@ class Job:
         self.res = []          # (iteration, residual)
         self.coef = []         # (iteration, {name: value})
         self.series = []       # generic (x, y) e.g. TGV energy
+        self.hs = []           # hot staging: (t ms, ship kN, booster kN)
+        self.hs_eta = None     # hours to go, as the case reports it
+        self.t_target = None   # --time [s]
+        args = list(getattr(self, "args", []) or [])
+        if "--time" in args:
+            try:
+                self.t_target = float(args[args.index("--time") + 1])
+            except (ValueError, IndexError):
+                pass
         self.max_it = None
         self.t0 = None
         self.t1 = None
@@ -121,8 +132,8 @@ class RunPage(QtWidgets.QWidget):
             self.start_next()
 
     def _label(self, j):
-        icon = dict(queued="[ ]", running="[>]", done="[ok]", failed="[x]", stopped="[-]")[j.status]
-        return f"{icon} {j.title}"
+        icon = dict(queued="\u25cb", running="\u25b6", done="\u2714", failed="\u2716", stopped="\u25a0")[j.status]
+        return f"{icon}  {j.title}"
 
     def _relabel(self):
         for i, j in enumerate(self.jobs):
@@ -207,6 +218,11 @@ class RunPage(QtWidgets.QWidget):
         m = RE_TGV.search(line)
         if m:
             j.series.append((float(m.group(1)), float(m.group(2))))
+        m = RE_HS.search(line)
+        if m:
+            j.hs.append((float(m.group(1)), float(m.group(2)), float(m.group(3))))
+            v = float(m.group(5))
+            j.hs_eta = v if m.group(6) == "h" else v / 60.0
 
     def _show_job(self, row):
         if row < 0 or row >= len(self.jobs):
@@ -227,7 +243,18 @@ class RunPage(QtWidgets.QWidget):
         txt = f"<b>{j.title}</b><br>status: {j.status}"
         if j.t0:
             txt += f" &nbsp;|&nbsp; elapsed {el/60:.1f} min"
-        if j.max_it:
+        if j.hs and j.t_target:
+            t_ms = j.hs[-1][0]
+            self.progress.setRange(0, 1000)
+            self.progress.setValue(int(1000 * min(t_ms / (1e3 * j.t_target), 1.0)))
+            self.progress.setFormat(f"{t_ms:.1f} of {1e3 * j.t_target:.0f} ms simulated")
+            if j.status == "running" and j.hs_eta is not None:
+                eta = j.hs_eta
+                txt += (f" &nbsp;|&nbsp; ~{eta:.1f} h to go" if eta >= 1 else f" &nbsp;|&nbsp; ~{eta * 60:.0f} min to go")
+            txt += (f"<br>axial pressure force: ship <b>{j.hs[-1][1]:+.0f} kN</b>, booster "
+                    f"<b>{j.hs[-1][2]:+.0f} kN</b>")
+        elif j.max_it:
+            self.progress.setFormat("%p %")
             self.progress.setRange(0, j.max_it)
             self.progress.setValue(min(it, j.max_it))
             if j.status == "running" and it > 0:
@@ -256,7 +283,17 @@ class RunPage(QtWidgets.QWidget):
         self.ax_coef.set_xlabel("iteration / step")
         if j is not None and j.res:
             it, r = zip(*j.res)
-            self.ax_res.semilogy(it, r, color="#88c0d0", lw=1.2)
+            self.ax_res.semilogy(it, r, color="#4ea8ff", lw=1.2)
+        if j is not None and j.hs:
+            t_, sh, bo = zip(*j.hs)
+            self.ax_coef.plot(t_, sh, color="#4ea8ff", lw=1.6, label="ship")
+            self.ax_coef.plot(t_, bo, color="#f2a640", lw=1.6, label="booster")
+            self.ax_coef.axhline(0, color="#5d6878", lw=0.8)
+            self.ax_coef.set_title("Axial pressure force from the plumes [kN]")
+            self.ax_coef.set_xlabel("time since ignition [ms]")
+            self.ax_coef.legend(facecolor="#1b2129", edgecolor="#364150", labelcolor="#e6ebf2", fontsize=8)
+            self.canvas.draw_idle()
+            return
         if j is not None and j.coef:
             keys = [k for k in ("CD", "CN", "C_restore", "CL") if k in j.coef[-1][1]]
             x = [c[0] for c in j.coef]

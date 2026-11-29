@@ -129,14 +129,42 @@ def _schlieren(rho, solid, h):
     return np.where(np.isfinite(r), np.clip((g - lo) / max(hi - lo, 1e-6), 0, 1), np.nan)
 
 
-def _static_meshes(S, PB):
-    """Booster tank below the dome and the ship's tank above its skirt, plain steel."""
-    tank = pv.Cylinder(center=(PB.tank_top_x - 6.0, 0, 0), direction=(1, 0, 0), radius=S.radius, height=12.0,
-                       resolution=160, capping=False)
-    ship = pv.Cylinder(center=(S.x_ship_aft + S.skirt_height + 6.0, 0, 0), direction=(1, 0, 0), radius=S.radius,
-                       height=12.0, resolution=160, capping=False)
-    aft_bulkhead = pv.Disc(center=(S.x_ship_aft + S.skirt_height, 0, 0), normal=(1, 0, 0), inner=0.0, outer=S.radius, c_res=160)
-    return [tank, ship, aft_bulkhead]
+def _static_meshes(S, PB, cache=None, h=0.12):
+    """The rest of the stack in plain steel, from the geometry: the booster from 30 m below the
+    hot stage (chines, raceway) and the ship above its aft section (flaps, hinge fairings,
+    aerocovers, nose). Built once (~1 min) and cached next to the snapshots."""
+    import dataclasses
+    from skimage.measure import marching_cubes
+    from .vehicles.starship import starship_sdf
+    from .vehicles.super_heavy import super_heavy_sdf
+    key = f"stack_{S.sep_gap:.2f}_{S.sl_cant:.1f}_{S.vac_cant:.1f}_{h:.3f}_v2"
+    if cache and os.path.exists(cache):
+        with np.load(cache) as d:
+            if str(d.get("key", "")) == key:
+                return [pv.PolyData(d[f"v{i}"], d[f"f{i}"]) for i in range(int(d["n"]))]
+    xa = S.x_ship_aft
+    PBn = dataclasses.replace(PB, fin_model="none") if dataclasses.is_dataclass(PB) else PB
+    pieces = [
+        (lambda X, Y, Z: np.maximum(super_heavy_sdf(X, Y, Z, PBn), X - (PB.tank_top_x + 0.02)),
+         (PB.tank_top_x - 30.0, -10.0, -10.0), (PB.tank_top_x + 0.2, 10.0, 10.0)),
+        (lambda X, Y, Z: np.maximum(starship_sdf(X, Y, Z, S), (xa + S.skirt_height + 0.5) - X),
+         (xa + S.skirt_height + 0.3, -10.0, -10.0), (S.x_nose + 0.5, 10.0, 10.0)),
+    ]
+    out = []
+    for sdf, lo, hi in pieces:
+        ax = [np.arange(lo[d], hi[d] + h, h) for d in range(3)]
+        F = np.empty([len(a_) for a_ in ax], np.float32)
+        Yg, Zg = np.meshgrid(ax[1], ax[2], indexing="ij")
+        for i, x in enumerate(ax[0]):                   # slab by slab (memory)
+            F[i] = sdf(np.full_like(Yg, x), Yg, Zg)
+        v, f, _, _ = marching_cubes(F, 0.0, spacing=(h, h, h))
+        m = pv.PolyData(v + np.asarray(lo), np.column_stack([np.full(len(f), 3), f]).ravel())
+        out.append(m.smooth_taubin(n_iter=15))
+    if cache:
+        np.savez_compressed(cache, key=key, n=len(out),
+                            **{f"v{i}": np.asarray(m.points, np.float32) for i, m in enumerate(out)},
+                            **{f"f{i}": np.asarray(m.faces) for i, m in enumerate(out)})
+    return out
 
 
 def _plate_rims(S, PB):
@@ -183,7 +211,7 @@ def render_hotstage(folder, out, quantity="temperature", camera="cutaway", width
     geo = meta.get("geometry", {})
     S = StarshipParams(ring_style="v3_truss" if ring == "v3" else "vented", sl_cant=float(geo.get("sl_cant", 0.0)),
                        vac_cant=float(geo.get("vac_cant", 0.0)), sep_gap=float(geo.get("gap", 0.0)))
-    PB = v3_params(fin_model="none")
+    PB = v3_params(fin_model=str(meta.get("geometry", {}).get("fins", "none")))
     field = _Field(mesh, th)
 
     # surfaces (fixed): one PolyData per part
@@ -195,7 +223,7 @@ def render_hotstage(folder, out, quantity="temperature", camera="cutaway", width
         pd = pv.PolyData(v.astype(np.float64), np.column_stack([np.full(len(f), 3), f]).ravel())
         parts.append((name, sl, pd))
     rims = _plate_rims(S, PB) if ring == "v3" else []
-    statics = _static_meshes(S, PB)
+    statics = _static_meshes(S, PB, cache=os.path.join(folder, "snapshots", "stack_meshes.npz"))
     cut = camera == "cutaway"
     ghosts = []
     if cut and not ghost:
@@ -213,6 +241,20 @@ def render_hotstage(folder, out, quantity="temperature", camera="cutaway", width
         ghosts = [near(pd) for n, sl, pd in parts if n in ("truss", "ship aft")] + [near(s_) for s_ in statics]
         parts = [(n, sl, keep_far(pd) if n in ("truss", "ship aft") else pd) for n, sl, pd in parts]
         statics = [keep_far(s_) for s_ in statics]
+    # the grid fins as the real CAD lattice (the flow saw them solid; the colours come from the
+    # nearest sampled points of that solid shape)
+    if any(n == "grid fins" for n, _sl, _pd in parts) and getattr(PB, "fin_model", "none") != "none":
+        try:
+            from .vehicles.super_heavy import grid_fin_cad_meshes
+            cad = []
+            for pts, tri in grid_fin_cad_meshes(PB):
+                cad.append(pv.PolyData(pts, np.column_stack([np.full(len(tri), 3), tri]).ravel()).clean())
+            cadm = cad[0].merge(cad[1:]) if len(cad) > 1 else cad[0]
+            if cut:
+                cadm = cadm.clip(normal=(0, 1, 0), origin=(0, 0.0, 0), invert=False)
+            parts = [(n, sl, cadm if n == "grid fins" else pd) for n, sl, pd in parts]
+        except Exception as e:                            # noqa: BLE001
+            print("film: grid-fin CAD not drawn:", e)
     # per-part vertex map after clipping (clip keeps 'vtkOriginalPointIds' only when asked: map by nearest)
     from scipy.spatial import cKDTree
     maps = []
