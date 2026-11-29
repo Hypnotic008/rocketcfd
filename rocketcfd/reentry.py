@@ -16,8 +16,9 @@ designed with this split; here, the engineering layer:
     radius, spread over the windward surface by the local incidence (Lees-type sin^1.5),
     scaled down in the transitional regime; radiative-equilibrium tile temperature
     (emissivity 0.85, the tiles re-radiate what reaches them)
-  * trajectory: 3-DOF over a spherical Earth (no rotation): altitude, longitude, latitude,
-    speed, flight-path angle and heading; constant angle of attack, the bank angle rolls the
+  * trajectory: 3-DOF over a spherical Earth, rotating with --rotate (Coriolis and centrifugal
+    terms, the air turning with the Earth): altitude, longitude, latitude, speed, flight-path angle
+    and heading; constant angle of attack, the bank angle rolls the
     lift away from vertical (less lift up, a turn), bank reversals keep the crossrange in a
     deadband; --target-range finds the bank magnitude for a downrange
 
@@ -39,6 +40,7 @@ G0 = 9.80665
 R_E = 6.371e6
 MU_E = 3.986004418e14
 SIGMA = 5.670374e-8
+OMEGA_E = 7.2921159e-5      # Earth's rotation [rad/s]
 K_SG = 1.7415e-4            # Sutton-Graves constant for air [kg^0.5 / m]  (q = k sqrt(rho / Rn) V^3)
 
 # US76 above 86 km (geometric altitude [km], T [K], rho [kg/m^3])
@@ -203,10 +205,22 @@ def flap_authority(alpha, settings=((0, 0, 0, 0), (40, 40, 0, 0), (80, 80, 0, 0)
 
 
 # ------------------------------------------------------------------ trajectory
+def entry_speed(v_inertial=7820.0, lat=0.0, heading=90.0, h=120e3):
+    """Speed relative to the air at entry for an inertial speed: the air moves east at
+    omega r cos(lat), so a prograde entry meets it ~0.4 km/s slower."""
+    r = R_E + h
+    la, ps = np.radians(lat), np.radians(heading)
+    ve, vn = v_inertial * np.sin(ps) - OMEGA_E * r * np.cos(la), v_inertial * np.cos(ps)
+    return float(np.hypot(ve, vn))
+
+
 @dataclass
 class EntryConfig:
     h0: float = 120e3             # entry interface [m]
-    v0: float = 7600.0            # inertial ~ relative speed there [m/s] (non-rotating Earth)
+    v0: float = 7600.0            # speed relative to the air at entry [m/s] (rotate: see entry_speed)
+    rotate: bool = False          # Earth's rotation (Coriolis + centrifugal; the air turns with the Earth)
+    lat0: float = 0.0             # entry latitude [deg]
+    heading0: float = 90.0        # entry heading [deg from north, clockwise]: 90 = due east
     gamma0: float = -1.2          # flight-path angle [deg]
     mass: float = 1.4e5           # ship at entry [kg] (V3 dry mass + landing propellant: a guess)
     aoa: float = 65.0             # belly-first angle of attack [deg]
@@ -350,8 +364,9 @@ def fly(cfg: EntryConfig, aero_mach=(30.0, 20.0, 15.0, 10.0, 7.0, 5.0, 3.0), ver
         pt = np.array([[al, flap["a"], flap["f"]]])
         return (float(PT["interp"]["CD"](pt)[0]), float(PT["interp"]["CL"](pt)[0]), float(PT["interp"]["Cm"](pt)[0]))
 
-    # 3-DOF over a spherical, non-rotating Earth: state (h, lon, lat, V, gamma, psi), starting on
-    # the equator heading east, so downrange = R_E lon and crossrange = R_E lat (to first order).
+    # 3-DOF over a spherical Earth: state (h, lon, lat, V, gamma, psi), V, gamma and psi relative
+    # to the air (Vinh's equations; with rotation the Coriolis and centrifugal terms of Lu 2014).
+    # Downrange and crossrange are measured along and off the entry's great circle.
     # Bank sigma > 0 turns the heading clockwise (toward the south, crossrange < 0); bank reversals
     # flip its sign when the crossrange leaves a deadband shrinking with speed.
     L_ref = pan["length"]
@@ -371,12 +386,19 @@ def fly(cfg: EntryConfig, aero_mach=(30.0, 20.0, 15.0, 10.0, 7.0, 5.0, 3.0), ver
         r_ = R_E + h_
         gr = MU_E / r_ ** 2
         cg = np.cos(g_)
-        dy = np.array([V_ * np.sin(g_),
-                       V_ * cg * np.sin(psi_) / (r_ * np.cos(lat_)),
-                       V_ * cg * np.cos(psi_) / r_,
-                       -D_ / cfg.mass - gr * np.sin(g_),
+        sg, cp, sp = np.sin(g_), np.cos(psi_), np.sin(psi_)
+        cl, sl = np.cos(lat_), np.sin(lat_)
+        dy = np.array([V_ * sg,
+                       V_ * cg * sp / (r_ * cl),
+                       V_ * cg * cp / r_,
+                       -D_ / cfg.mass - gr * sg,
                        (L_ * np.cos(sig) / cfg.mass - (gr - V_ * V_ / r_) * cg) / V_,
-                       (L_ * np.sin(sig) / (cfg.mass * max(cg, 1e-6)) + V_ * cg * np.sin(psi_) * np.tan(lat_) / r_) / V_])
+                       (L_ * np.sin(sig) / (cfg.mass * max(cg, 1e-6)) + V_ * V_ * cg * sp * np.tan(lat_) / r_) / V_])
+        if OM:
+            dy[3] += OM * OM * r_ * cl * (sg * cl - cg * sl * cp)
+            dy[4] += 2 * OM * cl * sp + OM * OM * r_ * cl * (cg * cl + sg * sl * cp) / V_
+            dy[5] += (-2 * OM * (np.tan(g_) * cp * cl - sl)
+                      + OM * OM * r_ * sl * cl * sp / (V_ * max(cg, 1e-6)))
         if PT is not None:
             # pitch: alpha' = pitch rate - turn rate of the velocity in the pitch plane; aerodynamic
             # moment plus pitch damping (Cmq = -1); the thrusters hold the attitude in thin air
@@ -391,7 +413,19 @@ def fly(cfg: EntryConfig, aero_mach=(30.0, 20.0, 15.0, 10.0, 7.0, 5.0, 3.0), ver
                 dy = np.concatenate([dy, [y[7] - wv, Mp / I_yy]])
         return dy, dict(T=T_, rho=rho_, a=a_, lam=lam_, c=c_, qd=qd_, D=D_, L=L_)
 
-    y = np.array([cfg.h0, 0.0, 0.0, cfg.v0, np.radians(cfg.gamma0), np.pi / 2]
+    OM = OMEGA_E if cfg.rotate else 0.0
+    la0, ps0 = np.radians(cfg.lat0), np.radians(cfg.heading0)
+    P0 = np.array([np.cos(la0), 0.0, np.sin(la0)])
+    E0 = np.array([0.0, 1.0, 0.0])                       # east at lon 0
+    N0 = np.array([-np.sin(la0), 0.0, np.cos(la0)])      # north
+    NRM = np.cross(P0, np.sin(ps0) * E0 + np.cos(ps0) * N0)   # normal of the entry's great circle
+    ALONG = np.cross(NRM, P0)
+
+    def track(lon_, lat_):
+        u_ = np.array([np.cos(lat_) * np.cos(lon_), np.cos(lat_) * np.sin(lon_), np.sin(lat_)])
+        return R_E * np.arctan2(u_ @ ALONG, u_ @ P0), R_E * np.arcsin(np.clip(u_ @ NRM, -1, 1))
+
+    y = np.array([cfg.h0, 0.0, la0, cfg.v0, np.radians(cfg.gamma0), ps0]
                  + ([np.radians(cfg.aoa), 0.0] if PT is not None else []))
     t = 0.0
     sign = 1.0
@@ -400,7 +434,7 @@ def fly(cfg: EntryConfig, aero_mach=(30.0, 20.0, 15.0, 10.0, 7.0, 5.0, 3.0), ver
                            "q_stag", "T_stag", "regime", "alpha", "alpha_cmd", "flap_aft", "flap_fwd")}
     while y[0] > cfg.h_end and t < 4000.0:
         h, V = y[0], y[3]
-        cross = R_E * y[2]
+        down, cross = track(y[1], y[2])
         # bank reversal: when the crossrange is past the deadband on the side the bank is driving it
         if cfg.reversals and cfg.bank and h > cfg.bank_end_h:
             db = cfg.deadband_km * 1e3 * (0.25 + 0.75 * min(V / cfg.v0, 1.0))
@@ -423,7 +457,7 @@ def fly(cfg: EntryConfig, aero_mach=(30.0, 20.0, 15.0, 10.0, 7.0, 5.0, 3.0), ver
         T_w = (q_s / (cfg.emissivity * SIGMA)) ** 0.25
         regime = "free molecular" if Kn > 10 else ("transitional" if Kn > 1e-3 else
                                                     ("continuum, real gas" if M > 6 else "continuum"))
-        for k, v_ in (("t", t), ("h", h), ("V", V), ("gamma", np.degrees(y[4])), ("s", R_E * y[1]), ("cross", cross),
+        for k, v_ in (("t", t), ("h", h), ("V", V), ("gamma", np.degrees(y[4])), ("s", down), ("cross", cross),
                       ("bank", np.degrees(sig)), ("M", M), ("q", qd), ("Kn", Kn), ("Re", Re), ("CD", c["CD"]),
                       ("CL", c["CL"]), ("nload", np.hypot(st["D"], st["L"]) / (cfg.mass * G0)), ("q_stag", q_s),
                       ("T_stag", T_w), ("regime", regime),
@@ -731,7 +765,8 @@ def main(argv=None):
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     d = EntryConfig()
     ap.add_argument("--h0", type=float, default=d.h0)
-    ap.add_argument("--v0", type=float, default=d.v0)
+    ap.add_argument("--v0", type=float, default=None,
+                    help="entry speed relative to the air [m/s] (default 7600; with --rotate, from 7820 m/s inertial)")
     ap.add_argument("--gamma0", type=float, default=d.gamma0, help="entry flight-path angle [deg]")
     ap.add_argument("--mass", type=float, default=d.mass)
     ap.add_argument("--aoa", type=float, default=d.aoa)
@@ -748,11 +783,24 @@ def main(argv=None):
                     help="reentry_aero.csv from cases/reentry_aero_table.py: CFD aerodynamics below its top Mach")
     ap.add_argument("--target-range", type=float, default=None,
                     help="downrange to land at [km]: finds the bank angle (replaces --bank)")
+    ap.add_argument("--rotate", action="store_true",
+                    help="rotating Earth: Coriolis and centrifugal terms; --v0 is then the speed relative to the air")
+    ap.add_argument("--v-inertial", type=float, default=None,
+                    help="entry speed in the inertial frame [m/s]: sets --v0 from the Earth's rotation")
+    ap.add_argument("--lat0", type=float, default=d.lat0, help="entry latitude [deg]")
+    ap.add_argument("--heading0", type=float, default=d.heading0, help="entry heading [deg from north]: 90 = east")
     ap.add_argument("--film", action="store_true", help="also make reentry_film.mp4 (a minute or two)")
     ap.add_argument("--film-seconds", type=float, default=24.0)
     ap.add_argument("--out", default="results/reentry_orbit")
     a = ap.parse_args(argv)
-    cfg = EntryConfig(h0=a.h0, v0=a.v0, gamma0=a.gamma0, mass=a.mass, aoa=a.aoa, bank=a.bank,
+    if a.rotate and a.v0 is None and not a.v_inertial:
+        a.v_inertial = 7820.0
+    if a.v_inertial:
+        a.v0 = entry_speed(a.v_inertial, a.lat0, a.heading0, a.h0)
+        print(f"entry speed relative to the air {a.v0:.0f} m/s (inertial {a.v_inertial:.0f} m/s)")
+    if a.v0 is None:
+        a.v0 = d.v0
+    cfg = EntryConfig(h0=a.h0, v0=a.v0, rotate=a.rotate, lat0=a.lat0, heading0=a.heading0, gamma0=a.gamma0, mass=a.mass, aoa=a.aoa, bank=a.bank,
                       flaps=tuple(a.flaps) if a.flaps else None, dt=a.dt, panel_h=a.panel_h,
                       cfd_table=a.cfd_table, pitch=a.pitch, aoa_final=a.aoa_final)
     if a.target_range:

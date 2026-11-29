@@ -74,6 +74,15 @@ def main(verbose=True):
     ok &= perr < 1.5
     if verbose:
         print(f"pitch control: angle of attack within {perr:.2f} deg of the command (65 -> 50 deg schedule)")
+    # geometry: with lift straight up over a still Earth the ship stays on its great circle from
+    # any latitude and heading; over a rotating Earth Coriolis pulls it right in the north
+    g0 = R.fly(R.EntryConfig(bank=0.0, lat0=26.0, heading0=120.0, panel_h=0.4), verbose=False)
+    g1 = R.fly(R.EntryConfig(bank=0.0, lat0=26.0, heading0=120.0, rotate=True, panel_h=0.4,
+                             v0=R.entry_speed(7820.0, 26.0, 120.0)), verbose=False)
+    c0, c1 = float(abs(g0["cross"]).max() / 1e3), float(g1["cross"][-1] / 1e3)
+    ok &= c0 < 1.0 and -300 < c1 < -10
+    if verbose:
+        print(f"great circle held to {c0:.2f} km from 26 N heading 120; rotating Earth: Coriolis drift {c1:.0f} km (right)")
     return bool(ok), (e1, e2, e3, hk, Tk)
 
 

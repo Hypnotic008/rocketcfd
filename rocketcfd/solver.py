@@ -1358,8 +1358,8 @@ class Solver:
         if active_tiles is None:
             active_tiles = steady
         active_tiles = active_tiles and steady
-        if self.turbulence and active_tiles:
-            active_tiles = False                # the turbulence kernels always cover the whole grid
+        if (self.turbulence or self.tracer) and active_tiles:
+            active_tiles = False                # turbulence and tracer kernels always cover the whole grid
         self._tiles_on = active_tiles
         local = steady and local_dt
         done = 0

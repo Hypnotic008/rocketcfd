@@ -1041,7 +1041,6 @@ How far to trust it:
   - shock-layer radiation (small below 8 km/s);
   - the catalytic wall;
   - gaps, steps and flap-hinge heating (often the hot spots in practice);
-  - Earth's rotation.
 * Mass, entry state and bank profile are assumptions.
 * The aerodynamic coefficients depend on the mesh. The centre of pressure moves ~0.5 m between
   0.2 and 0.3 m panels; the flap effects don't.
@@ -1049,6 +1048,7 @@ How far to trust it:
 ```bash
 python -m rocketcfd.reentry                                   # nominal entry
 python -m rocketcfd.reentry --bank 0 --out results/reentry_orbit_liftup
+python -m rocketcfd.reentry --rotate --lat0 26 --heading0 120 --out results/reentry_orbit_rotating
 python -m rocketcfd.reentry --flaps 40 40 0 0 --flap-authority --out results/reentry_orbit_flaps40
 python -m rocketcfd.reentry --film                            # + reentry_film.mp4 (~20 min on a laptop)
 ```
@@ -1117,7 +1117,12 @@ python -m rocketcfd.reentry --cfd-table results/reentry_table/reentry_aero.csv -
    - With `--film` the ship is re-meshed at its flaps' folds, so the film shows them move, with
      the angle of attack and the flap folds on screen.
 
-   Still to do: Earth's rotation, and a target point instead of a range.
+   - `--rotate` adds Earth's rotation: Coriolis and centrifugal terms, the air turning with
+     the Earth, and an entry latitude and heading (`--lat0`, `--heading0`). A prograde entry
+     meets the air ~0.45 km/s slower than its orbital speed, so it heats ~35 % less and flies
+     ~1000 km further; with lift up, Coriolis drifts it ~80 km to the right in the north.
+
+   Still to do: a target point instead of a range.
 4. **Tile heating by area.** Combine the windward heating map with the flap hinge and leeward
    hot spots (flight footage shows these).
 5. **Films from the CFD.** The plasma sheath in the film is drawn from the heat flux. Next, take
