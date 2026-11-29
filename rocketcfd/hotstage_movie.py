@@ -449,6 +449,7 @@ def render_hotstage(folder, out, quantity="temperature", camera="cutaway", width
                               show_scalar_bar=False, render=False)
         pl.camera_position = cam(fi / max(len(frames) - 1, 1))
         pl.camera.view_angle = 30.0
+        pl.render()                     # (a screenshot alone can return the previous frame's image)
         img3 = pl.screenshot(return_img=True)
         if plume == "glow":
             img3 = bloom(img3)
