@@ -29,6 +29,9 @@ class StarshipParams:
     aft_flaps: tuple = (2.5, 11.5, 3.6, 0.35)
     fwd_flaps: tuple = (35.0, 41.5, 2.4, 0.3)
     flap_azimuths: tuple = (90.0, 270.0)     # body-frame angles of the flap pairs (deg)
+    # V2 / V3: the forward flaps sit a little toward the lee side (the steel, +y) of the aft pair
+    # (photos; an estimate, not measured)
+    fwd_flap_lee_shift: float = 12.0
     # flap planform (photos): the root chord along the hull, a shorter tip chord at the aft end
     # of the root (straight trailing edge), the forward edge swept back. Tip chord / root chord,
     # aft and forward flaps.
@@ -165,6 +168,8 @@ def _flaps(X, Y, Z, P: StarshipParams, xs):
     for fi_, ((x0, x1, reach, th), r_at, taper) in enumerate(((P.aft_flaps, None, P.flap_taper[0]),
                                                               (P.fwd_flaps, "nose", P.flap_taper[1]))):
         for ai_, az in enumerate(P.flap_azimuths):
+            if r_at == "nose" and P.fwd_flap_lee_shift:
+                az = az - P.fwd_flap_lee_shift if np.cos(np.radians(az) - np.pi / 2) > 0 else az + P.fwd_flap_lee_shift
             th_ = np.radians(az)
             r, t = g.radial_frame(Y, Z, th_)
             rbase = R if r_at is None else float(ogive_radius(0.5 * (x0 + x1) - P.barrel_length, R, P.nose_length))
