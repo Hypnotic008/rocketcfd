@@ -631,6 +631,14 @@ steel booster on a dark background and nothing but the air.
 - The air on the camera's side fades out, so it shows the flow around the body instead of veiling it.
 - `--vortices` adds the vortex surfaces. Needs 3-D snapshots (`--snapshots N --snap-volume 1`).
 
+**Where the flow is unsteady** (`python -m rocketcfd.windfilm results/<LES run> --unsteady`):
+- The pressure fluctuation p' rms / q over the recorded snapshots, as a glowing volume around the
+  steel booster.
+- The near half is clipped at the symmetry plane, as NASA LAVA shows its launch-abort and pad
+  simulations.
+- It picks out the oscillating bow shock off the engine end, the separated flow and the fins'
+  wake. `--start` skips the start-up transient.
+
 ```bash
 python -m rocketcfd.cinematic results/glide_patch --mode still                 # 1920x1080 PNG
 python -m rocketcfd.cinematic results/glide_patch --mode orbit --style lava    # MP4 camera orbit

@@ -236,6 +236,77 @@ def render_wind(folder, out, width=1920, height=1080, fps=30, tween=4, still_fra
     return out
 
 
+def render_unsteadiness(folder, out, start=0, width=1920, height=1080, title=None):
+    """Where the flow is unsteady: the pressure fluctuation p' rms / q over the recorded snapshots
+    as a glowing volume around the steel booster, the near half clipped away at the symmetry
+    plane (NASA LAVA shows its launch-abort and pad simulations this way). A still image."""
+    import pyvista as pv
+    from .cinematic import vehicle_meshes, _pressure, _FinestGrid
+    from .hotstage_movie import bloom
+    meta = {}
+    if os.path.exists(os.path.join(folder, "loads.json")):
+        with open(os.path.join(folder, "loads.json")) as fh:
+            meta = json.load(fh)
+    body, fins = vehicle_meshes(meta)
+    sd = os.path.join(folder, "snapshots")
+    mesh = dict(np.load(os.path.join(sd, "mesh.npz")))
+    files = sorted(glob.glob(os.path.join(sd, "snap_*.npz")))[start:]
+    if len(files) < 4:
+        raise SystemExit("needs at least 4 snapshots with 3-D fields (--snapshots N --snap-volume 1)")
+    q_inf = float(mesh.get("q_inf", 1.0))
+    sol = mesh["vol_solid"].astype(bool)
+    s1 = s2 = None
+    for f in files:
+        sn = dict(np.load(f))
+        u, v, w = (sn[f"vol_{c}"].astype(np.float32).astype(float) for c in "uvw")
+        pp = _pressure(sn["vol_dp"].astype(np.float32), sn["vol_rho"].astype(float), u, v, w, mesh)
+        s1 = pp if s1 is None else s1 + pp
+        s2 = pp * pp if s2 is None else s2 + pp * pp
+    n = len(files)
+    rms = np.sqrt(np.maximum(s2 / n - (s1 / n) ** 2, 0.0)) / max(q_inf, 1e-9)
+    rms[sol] = 0.0
+    axes = (mesh["vx"].astype(float), mesh["vy"].astype(float), mesh["vz"].astype(float))
+    bb = body.bounds
+    L = bb[1] - bb[0]
+    R = 0.5 * max(bb[3] - bb[2], bb[5] - bb[4])
+    pad = np.array([0.2 * L, 3.0 * R, 3.0 * R])
+    lo = np.maximum(np.array([bb[0], bb[2], bb[4]]) - pad, [a_[0] for a_ in axes])
+    hi = np.minimum(np.array([bb[1], bb[3], bb[5]]) + pad, [a_[-1] for a_ in axes])
+    lo[1] = 0.0                                             # the near half (y < 0) clipped away
+    h = float((np.prod(hi - lo) / 2.5e6) ** (1 / 3))
+    g = [np.arange(lo[d], hi[d] + 0.5 * h, h) for d in range(3)]
+    X, Y, Z = np.meshgrid(*g, indexing="ij")
+    P = np.stack([X.ravel(), Y.ravel(), Z.ravel()], -1)
+    val = _FinestGrid([(axes, dict(r=rms))])("r", P)
+    img = pv.ImageData(dimensions=[len(a_) for a_ in g], spacing=(h, h, h), origin=tuple(lo))
+    img.point_data["r"] = np.nan_to_num(val.reshape(X.shape).ravel(order="F"), nan=0.0).astype(np.float32)
+    top = float(np.percentile(rms[~sol], 99.7)) or 1.0
+    pl = pv.Plotter(off_screen=True, window_size=(width, height))
+    pl.set_background("#020309", top="#0d1626")
+    pl.add_volume(img, scalars="r", cmap="magma", clim=[0.02 * top, top], opacity=[0, 0.02, 0.08, 0.2, 0.35, 0.5],
+                  shade=False, show_scalar_bar=False)
+    near = lambda m_: m_.clip(normal=(0, -1, 0), origin=(0, 0, 0), invert=False)
+    for m_ in [body] + list(fins):
+        cut = m_.clip(normal=(0, 1, 0), origin=(0, 0, 0), invert=False)   # keep y > 0 solid
+        if cut.n_points:
+            pl.add_mesh(cut, color="#c4c8ce", smooth_shading=True, specular=0.6, specular_power=40, ambient=0.15)
+        nr = near(m_)
+        if nr.n_points:
+            pl.add_mesh(nr, color="#c4c8ce", opacity=0.12, smooth_shading=True)
+    ctr = np.array([bb[0] + 0.5 * L, 0.0, 0.0])
+    pl.camera_position = [tuple(ctr + np.array([-0.15 * L, -1.15 * L, 0.35 * L])), tuple(ctr), (0, 0, 1)]
+    pl.camera.view_angle = 32.0
+    pl.add_text(title or "Where the flow is unsteady: pressure fluctuation around Super Heavy", position="upper_left",
+                font_size=13, color="#d8dde6")
+    pl.add_text(f"p' rms / q over {n} snapshots (up to {top:.2f}); near half clipped at the symmetry plane",
+                position="lower_left", font_size=9, color="#8b93a0")
+    pl.render()
+    import imageio.v2 as imageio
+    imageio.imwrite(out, bloom(pl.screenshot(return_img=True)[:, :, :3], strength=0.6, threshold=0.5))
+    pl.close()
+    return out
+
+
 def main(argv=None):
     import argparse
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -250,7 +321,14 @@ def main(argv=None):
     ap.add_argument("--width", type=int, default=1920)
     ap.add_argument("--height", type=int, default=1080)
     ap.add_argument("--title", default=None)
+    ap.add_argument("--unsteady", action="store_true",
+                    help="instead: a still of the pressure fluctuation (p' rms) volume over the snapshots (LES runs)")
     a = ap.parse_args(argv)
+    if a.unsteady:
+        out = a.out or os.path.join(a.folder, "unsteadiness.png")
+        render_unsteadiness(a.folder, out, start=a.start, width=a.width, height=a.height, title=a.title)
+        print(f"wrote {out}")
+        return
     out = a.out or os.path.join(a.folder, "wind.png" if a.still_frame is not None else "wind.mp4")
     render_wind(a.folder, out, a.width, a.height, tween=a.tween, still_frame=a.still_frame, n_lines=a.lines,
                 q_frac=a.q_frac, start=a.start, title=a.title, vortices=a.vortices,
