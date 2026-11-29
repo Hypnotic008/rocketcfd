@@ -34,10 +34,11 @@ python -m rocketcfd.cinematic results/hot_staging_v4 --mode hotstage --plume air
 python -m rocketcfd.cinematic results/hot_staging_v4 --mode hotstage --plume glow --camera outside --tween 3
 ```
 
-For CatchSim, export the run, then re-render its video:
+For CatchSim, export the run, then re-render its video. This assumes your CatchSim clone sits next
+to rocketcfd; the tool writes into its own `viz3d/data`.
 
 ```bash
-python ../catchsim/viz3d/tools/hotstage_export.py results/hot_staging_v4 --out ../catchsim/viz3d/data/hotstage.json
+python ../catchsim/viz3d/tools/hotstage_export.py results/hot_staging_v4
 ```
 
 ## 2. Separation ladder (~6-8 h)
@@ -52,7 +53,7 @@ It writes `results/separation/separation.png`, which the app shows on the Separa
 the separation curve into CatchSim's prologue:
 
 ```bash
-python ../catchsim/viz3d/tools/hotstage_export.py results/hot_staging_v4 --separation results/separation --out ../catchsim/viz3d/data/hotstage.json
+python ../catchsim/viz3d/tools/hotstage_export.py results/hot_staging_v4 --separation results/separation
 ```
 
 ## 3. Single gas versus two-species, side by side (optional, ~5 h)
