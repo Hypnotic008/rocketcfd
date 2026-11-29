@@ -111,7 +111,8 @@ class HomePage(QtWidgets.QWidget):
         hl.setContentsMargins(24, 20, 24, 20)
         hl.addWidget(label("rocketcfd", "pagetitle"))
         hl.addWidget(label("GPU compressible CFD for Starship and Super Heavy: booster re-entry and grid fins, "
-                           "hot staging with Raptor 3 plumes, LES with WENO5-Z, LAVA-style films.", "hint", wrap=True))
+                           "hot staging with Raptor 3 plumes as their own gas, the separation, Starship's entry "
+                           "from orbit with flap pitch control, LES with WENO5-Z, LAVA-style films.", "hint", wrap=True))
         outer.addWidget(hero)
 
         row = QtWidgets.QHBoxLayout()
