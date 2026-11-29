@@ -14,9 +14,9 @@ for what to do next. Sources are listed at the end.
 - **Moving bodies.** The same group's AIAA 2014 paper and DLR's TAU work on VLM-1 move the stages
   apart: Chimera meshes plus six-degree-of-freedom flight mechanics. Their hardest fidelity problem
   is the plume model.
-  - **Idea:** a moving ship, done as a sequence of frozen gaps (`--gap` already does single frozen
-    moments). The forces at each gap feed a 1-DOF separation integrator, and the next gap is
-    restarted from the previous flow.
+  - **Done here:** `cases/hot_staging_separation.py`, a quasi-steady ladder of frozen gaps, each
+    started from the previous gap's flow (`--init-from`), with the forces feeding a 1-DOF
+    separation. CatchSim's prologue can fly the resulting gap(t).
 - **Closed versus open interstage.** An IIT Hyderabad thesis (Bisht) simulates closed and open
   interstages with rhoCentralFoam. It is the closest published analogue to the V3 hot stage's open
   truss.
@@ -42,22 +42,25 @@ launch-abort work:
 - The 90 % contour on the film's plane panels.
 - The booster "wind" film (`python -m rocketcfd.windfilm`), built on streamlines.
 
-**Ideas:**
-- A pressure-fluctuation (p' rms) volume clipped at the symmetry plane for the LES runs.
-  `cinematic --mode buffet` already computes Cp rms on the surface; the volume version needs the
-  rms from the 3-D snapshots.
-- Slow-motion "flame trench" style streamlines through the hot-stage truss, coloured by speed.
+**Also done:**
+- The pressure-fluctuation volume clipped at the symmetry plane (`windfilm --unsteady`).
+- "Flame trench" streamlines from the nozzle exits through the hot-stage truss (`--plume streams`).
+- The freestream air around the stack over the exhaust (`--plume air`).
 
 ## Re-entry from orbit
 
 - The regimes are free molecular, transitional, and continuum with real gas. The engineering
   methods are modified Newtonian, Schaaf & Chambre's free-molecular panels, the Wilmoth bridging
   function, and Sutton-Graves heating. All are implemented in `rocketcfd/reentry.py`.
+- **Done since:**
+  - effective-γ CFD checked against density-ratio scaling at Mach 15 (-6 %), run explicitly below
+    γ 1.35;
+  - 3-D trajectory with bank reversals and range targeting;
+  - pitch dynamics with PID flap control (`--pitch`), flown in the film.
 - **Next:**
-  - check the effective-γ CFD against a real-gas reference (`tests/effective_gamma.py`: γ = 1.2 at
-    Mach 15 does not yet converge in the implicit solver);
   - fill the CFD aero table on the GPU;
-  - pitch dynamics with flap authority.
+  - Earth's rotation;
+  - a target point instead of a range.
 
 ## Ideas for new videos
 

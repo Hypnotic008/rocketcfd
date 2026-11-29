@@ -25,7 +25,9 @@ def pitot_ratio(M, g=G):
     return a * (1 - g + 2 * g * M * M) / (g + 1)
 
 
-def run(h=0.035, M=3.0, standoff=2.0, steps=1400, lip=True, verbose=True):
+def run(h=0.035, M=3.0, standoff=2.0, steps=1400, lip=True, verbose=True, two_species=None):
+    """two_species = (gamma, R) of the jet gas: the jet is that gas (the hot-staging model), the
+    surroundings air; the pitot pressure then follows the jet gas's gamma."""
     pa, Ta, R = 1e4, 250.0, 287.05
     fs = dict(rho=pa / (R * Ta), u=0.0, v=0.0, w=0.0, p=pa)
     D = 0.5
@@ -37,10 +39,18 @@ def run(h=0.035, M=3.0, standoff=2.0, steps=1400, lip=True, verbose=True):
         nozzle = np.maximum(np.maximum(r - 0.75 * D, -1.0 - X), X)          # thick tube, exit at x = 0
         wall = xw - X                                                        # solid for x > xw
         return np.minimum(nozzle, wall)
+    gj = G
     jet = dict(center=(0.0, 0.0, 0.0), direction=(1.0, 0.0, 0.0), radius=0.5 * D, mach=M, p=pe, T=Te)
+    two = None
+    if two_species:
+        gj, Rj = two_species
+        two = dict(gamma=gj, R=Rj)
+        # the solver sets u = mach sqrt(1.4 R T): the jet gas's own Mach number is M
+        jet.update(R=Rj, mach=M * np.sqrt(gj / G))
     if lip:
         jet.update(lip=True, area=np.pi * D * D / 4)
-    s = Solver((-0.6, -1.5, -1.5), (xw + 0.3, 1.5, 1.5), h, fs, sdf=body, verbose=False, cfl=0.6, jets=[jet])
+    s = Solver((-0.6, -1.5, -1.5), (xw + 0.3, 1.5, 1.5), h, fs, sdf=body, verbose=False, cfl=0.6, jets=[jet],
+               tracer=two is not None, two_species=two)
     if verbose:
         print(f"{np.prod(s.n)/1e6:.2f} M cells, {s.jet_cells} jet cells (density x{s.jet_density_scale[0]:.3f}), "
               f"jet Mach {M}, wall at {standoff} D", flush=True)
@@ -55,7 +65,7 @@ def run(h=0.035, M=3.0, standoff=2.0, steps=1400, lip=True, verbose=True):
     Y, Z = np.meshgrid(f["y"], f["z"], indexing="ij")
     near = np.sqrt(Y * Y + Z * Z) < D / 8
     p_c = float(np.mean(f["p"][i][near]))
-    p02 = pitot_ratio(M) * pe
+    p02 = pitot_ratio(M, gj) * pe
     ratio = p_c / p02
     print(f"wall centre pressure {p_c/1e3:.1f} kPa, pitot of the jet {p02/1e3:.1f} kPa: ratio {ratio:.3f} "
           f"(measured 0.9-1.0)")
@@ -68,8 +78,10 @@ def main(argv=None):
     ap.add_argument("--mach", type=float, default=3.0)
     ap.add_argument("--steps", type=int, default=1400)
     ap.add_argument("--no-lip", action="store_true")
+    ap.add_argument("--two-species", type=float, nargs=2, default=None, metavar=("GAMMA", "R"),
+                    help="the jet as its own gas (e.g. 1.2 368: Raptor exhaust), the surroundings air")
     a = ap.parse_args(argv)
-    r = run(a.h, a.mach, steps=a.steps, lip=not a.no_lip)
+    r = run(a.h, a.mach, steps=a.steps, lip=not a.no_lip, two_species=a.two_species)
     ok = 0.85 <= r <= 1.05
     print("PASS" if ok else "FAIL")
     return ok
