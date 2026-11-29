@@ -36,6 +36,10 @@ class StarshipParams:
     # hinge fairings along each flap root, and the side aerocovers joining the aft and forward
     # flaps along the barrel: (radius of the fairing, aerocover standoff from the hull, width)
     flap_hinge: tuple = (0.35, 0.45, 0.6)
+    # flap deflections [deg] about their hinge lines: (aft at 90 deg, aft at 270, forward at 90,
+    # forward at 270). Positive swings the flap toward the belly (the heat shield, -y), as on
+    # re-entry; 0 = flat out to the side
+    flap_deflection: tuple = (0.0, 0.0, 0.0, 0.0)
     # hot-stage ring (part of the booster): vented shell between the tank top and x_aft
     ring_x0: float = 68.3
     ring_bands: float = 0.5            # solid band height at the bottom and top of the ring
@@ -154,12 +158,21 @@ def _flaps(X, Y, Z, P: StarshipParams, xs):
     R = P.radius
     out = []
     rf, ac_h, ac_w = P.flap_hinge
-    for (x0, x1, reach, th), r_at, taper in ((P.aft_flaps, None, P.flap_taper[0]),
-                                            (P.fwd_flaps, "nose", P.flap_taper[1])):
-        for az in P.flap_azimuths:
+    for fi_, ((x0, x1, reach, th), r_at, taper) in enumerate(((P.aft_flaps, None, P.flap_taper[0]),
+                                                              (P.fwd_flaps, "nose", P.flap_taper[1]))):
+        for ai_, az in enumerate(P.flap_azimuths):
             th_ = np.radians(az)
             r, t = g.radial_frame(Y, Z, th_)
             rbase = R if r_at is None else float(ogive_radius(0.5 * (x0 + x1) - P.barrel_length, R, P.nose_length))
+            dfl = np.radians(P.flap_deflection[2 * fi_ + ai_])
+            if dfl != 0.0:
+                # rotate the point into the flap's frame about the hinge (r = rbase, t = 0); the
+                # sign so that positive swings the tip toward -y (the belly) on either side
+                sgn = 1.0 if np.cos(th_ - np.pi / 2) > 0 else -1.0     # t points to -y at az 90, +y at 270
+                d_ = sgn * dfl
+                rr_ = r - rbase
+                r = rbase + rr_ * np.cos(d_) + t * np.sin(d_)
+                t = -rr_ * np.sin(d_) + t * np.cos(d_)
             if P.flap_shape == "box":
                 out.append(g.box_local(X - (xs + 0.5 * (x0 + x1)), r - (rbase + 0.5 * reach - 0.2), t,
                                        0.5 * (x1 - x0), 0.5 * reach + 0.2, 0.5 * th))

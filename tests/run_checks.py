@@ -88,6 +88,13 @@ def check_tracer():
     return et.main(), "exhaust tracer: bounded 0..1, conserves the nozzle's exhaust mass, identical with shared stage buffers"
 
 
+def check_reentry():
+    import reentry_model as rm
+    ok, (e1, e2, e3, hk, Tk) = rm.main(verbose=False)
+    return ok, (f"re-entry model: Newtonian sphere {100 * e1:.2f} %, free-molecular sphere {100 * e2:.2f} %, "
+                f"Allen-Eggers peak load {100 * e3:.1f} %; Starship peak heating {hk:.0f} km, tiles {Tk:.0f} K")
+
+
 def check_adapt():
     import adapt_budget as ab
     ok = ab.main()
@@ -131,7 +138,7 @@ def check_split_residual():
     return worst < 1e-4, f"split face/divergence residual vs fused kernel: worst relative difference {worst:.1e} (<1e-4)"
 
 
-CHECKS = dict(backends=check_backends, split_residual=check_split_residual, vortex=check_vortex, weno=check_weno, adapt=check_adapt, hotstage=check_hotstage, share_stage=check_share_stage, impingement=check_impingement, tracer=check_tracer,
+CHECKS = dict(backends=check_backends, split_residual=check_split_residual, vortex=check_vortex, weno=check_weno, adapt=check_adapt, hotstage=check_hotstage, share_stage=check_share_stage, impingement=check_impingement, tracer=check_tracer, reentry=check_reentry,
               shocks=check_shocks, low_mach=check_low_mach,
               patch_blasius=check_patch_blasius, patch_sphere=check_patch_sphere, carbuncle=check_carbuncle,
               patch_turbulent=check_patch_turbulent)

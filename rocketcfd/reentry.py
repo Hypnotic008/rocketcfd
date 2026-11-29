@@ -1,0 +1,432 @@
+"""Starship re-entry from orbit: an engineering model for where CFD does not reach.
+
+Above ~90 km the air is too thin to be a continuum (Knudsen number ~ 0.01-10: transitional,
+then free molecular); between ~90 and ~40 km the shock layer is at 5000-10 000 K, with the air
+dissociating out of equilibrium and radiating. A perfect-gas finite-volume code is right in
+neither (rocketcfd's starship_reentry case: belly-first flow below ~Mach 8). Entry vehicles are
+designed with this split; here, the engineering layer:
+
+  * aerodynamics: panel methods on the ship's own surface (flaps at their deflections):
+    modified Newtonian in the continuum (Cp_max of the real-gas stagnation pressure),
+    free molecular with diffuse reflection (Schaaf & Chambre) in the rarefied regime, bridged
+    by the Knudsen number (Wilmoth et al., erf-like sine-squared bridge, 1e-3 < Kn < 10)
+  * pitch: the centre of pressure at the entry angle of attack and how far the flaps move it
+    (the centre of mass must sit in that band to trim)
+  * heating: Sutton-Graves stagnation-point convective heating (equilibrium air) on the ship's
+    radius, spread over the windward surface by the local incidence (Lees-type sin^1.5),
+    scaled down in the transitional regime; radiative-equilibrium tile temperature
+    (emissivity 0.85, the tiles re-radiate what reaches them)
+  * trajectory: planar 3-DOF over a spherical Earth (no rotation), constant angle of attack,
+    bank angle for the downrange (lift vector rolled away from vertical)
+
+Uncertainties: the heating is a correlation (+/-30 % is good for this level), the shock-layer
+radiation (small for Starship's speeds, < 8 km/s) and the catalytic wall are left out; the mass,
+the entry state and the bank profile are guesses, every one a parameter.
+
+  python -m rocketcfd.reentry                                 entry from LEO with the defaults
+  python -m rocketcfd.reentry --aoa 65 --bank 60 --mass 1.4e5 --out results/reentry_orbit
+"""
+import json
+import os
+from dataclasses import dataclass, asdict
+
+import numpy as np
+
+G0 = 9.80665
+R_E = 6.371e6
+MU_E = 3.986004418e14
+SIGMA = 5.670374e-8
+K_SG = 1.7415e-4            # Sutton-Graves constant for air [kg^0.5 / m]  (q = k sqrt(rho / Rn) V^3)
+
+# US76 above 86 km (geometric altitude [km], T [K], rho [kg/m^3])
+_UP = np.array([
+    (86, 186.87, 6.958e-6), (90, 186.87, 3.416e-6), (95, 188.42, 1.393e-6), (100, 195.08, 5.604e-7),
+    (105, 208.84, 2.325e-7), (110, 240.00, 9.708e-8), (115, 300.0, 4.289e-8), (120, 360.0, 2.222e-8),
+    (130, 469.27, 8.152e-9), (140, 559.63, 3.831e-9), (150, 634.39, 2.076e-9), (160, 696.29, 1.233e-9),
+    (180, 790.07, 5.194e-10), (200, 854.56, 2.541e-10)])
+
+
+def atmosphere_hi(z):
+    """(T, p, rho, a, mean free path) at geometric altitude z [m], 0-200 km (US76)."""
+    from .atmosphere import atmosphere
+    if z <= 86000.0:
+        T, p, rho, a = atmosphere(max(z, 0.0))
+    else:
+        zk = min(z / 1e3, 200.0)
+        T = float(np.interp(zk, _UP[:, 0], _UP[:, 1]))
+        rho = float(np.exp(np.interp(zk, _UP[:, 0], np.log(_UP[:, 2]))))
+        p = rho * 287.05 * T
+        a = np.sqrt(1.4 * 287.05 * T)
+    lam = 1.380649e-23 * T / (np.sqrt(2.0) * np.pi * (3.65e-10) ** 2 * max(p, 1e-12))   # hard-sphere mean free path
+    return T, p, rho, a, lam
+
+
+# ------------------------------------------------------------------ surface
+def ship_panels(flaps=(0.0, 0.0, 0.0, 0.0), h=0.2, verbose=False):
+    """Triangles of Starship's outer surface (flaps at the given deflections, see
+    StarshipParams.flap_deflection): centroids (N, 3), outward unit normals (N, 3), areas (N,),
+    plus the mesh (verts, faces) for pictures. Ship frame: x from the aft end, belly toward -y."""
+    from skimage.measure import marching_cubes
+    from .vehicles.starship import StarshipParams, starship_sdf
+    S = StarshipParams(x_aft=0.0, flap_deflection=tuple(flaps), ring_style="vented")
+    lo = np.array([-0.5, -10.5, -10.5])
+    hi = np.array([S.x_nose + 0.5, 10.5, 10.5])
+    ax = [np.arange(lo[d], hi[d] + h, h) for d in range(3)]
+    F = np.empty([len(a) for a in ax], np.float32)
+    Yg, Zg = np.meshgrid(ax[1], ax[2], indexing="ij")
+    for i, x in enumerate(ax[0]):
+        F[i] = starship_sdf(np.full_like(Yg, x), Yg, Zg, S)
+    v, f, _, _ = marching_cubes(F, 0.0, spacing=(h, h, h))
+    v = v + lo
+    a, b, c = v[f[:, 0]], v[f[:, 1]], v[f[:, 2]]
+    cr = np.cross(b - a, c - a)
+    area = 0.5 * np.linalg.norm(cr, axis=1)
+    n = cr / np.maximum(2 * area[:, None], 1e-12)
+    cen = (a + b + c) / 3.0
+    # marching cubes winds the triangles toward increasing SDF (outward) for this SDF sign; check
+    # with the bounding cylinder: most normals should point away from the axis
+    rad = cen[:, 1:] / np.maximum(np.linalg.norm(cen[:, 1:], axis=1, keepdims=True), 1e-9)
+    if np.mean(np.sum(n[:, 1:] * rad, axis=1)) < 0:
+        n = -n
+        f = f[:, ::-1]
+    keep = area > 1e-10
+    if verbose:
+        print(f"ship surface: {keep.sum()} panels, {area[keep].sum():.0f} m^2 (flaps {tuple(flaps)})")
+    return dict(c=cen[keep], n=n[keep], A=area[keep], verts=v, faces=f[keep], length=S.x_nose, S=S)
+
+
+def cp_max(M, gamma=1.2):
+    """Modified-Newtonian Cp_max: the stagnation pressure behind a normal shock (Rayleigh pitot)."""
+    M = max(M, 1.01)
+    g = gamma
+    p02 = ((g + 1) ** 2 * M * M / (4 * g * M * M - 2 * (g - 1))) ** (g / (g - 1)) * (1 - g + 2 * g * M * M) / (g + 1)
+    return (p02 - 1.0) / (0.5 * g * M * M)
+
+
+def _fm_panel(cos_t, s, Tw_T):
+    """Free-molecular pressure and shear coefficients on a panel (diffuse, full accommodation;
+    Schaaf & Chambre). cos_t = -u.n (cosine of the angle between the inward flow and the normal),
+    s = speed ratio V / sqrt(2 R T)."""
+    from scipy.special import erf
+    sn = s * cos_t
+    e = np.exp(-sn * sn)
+    sp = np.sqrt(np.pi)
+    cp = (1 / s ** 2) * ((sn / sp) * e + (0.5 + sn * sn) * (1 + erf(sn))
+                         + 0.5 * np.sqrt(Tw_T) * (sp * sn * (1 + erf(sn)) + e))
+    sin_t = np.sqrt(np.maximum(1 - cos_t ** 2, 0))
+    ct = (sin_t / (s * sp)) * (e + sp * sn * (1 + erf(sn)))
+    return cp, ct
+
+
+def aero_coefficients(panels, alpha_deg, M, Kn, T_inf=200.0, Tw=1000.0, S_ref=None, x_ref=None, gamma=1.2):
+    """Force and pitching-moment coefficients (CA axial +x, CN normal +y (away from the belly),
+    Cm about x_ref, nose up positive), lift and drag, bridged continuum <-> free molecular."""
+    c, n, A = panels["c"], panels["n"], panels["A"]
+    L = panels["length"]
+    S_ref = S_ref or 9.0 * L                      # belly planform (diameter x length)
+    x_ref = 0.42 * L if x_ref is None else x_ref
+    al = np.radians(alpha_deg)
+    u = np.array([-np.cos(al), np.sin(al), 0.0])  # flow direction (from the nose side onto the belly)
+    cos_t = -(n @ u)                              # > 0 on windward panels
+    # continuum: modified Newtonian
+    cpm = cp_max(M, gamma)
+    cp_c = np.where(cos_t > 0, cpm * cos_t ** 2, 0.0)
+    F_c = -(cp_c[:, None] * n * A[:, None]).sum(0)
+    # free molecular (diffuse): pressure along -n, shear along the tangential flow direction
+    s = M * np.sqrt(gamma / 2.0)
+    cp_f, ct_f = _fm_panel(np.clip(cos_t, -1, 1), max(s, 0.5), Tw / T_inf)
+    tang = u[None, :] - (u @ n.T)[:, None] * n
+    tang = tang / np.maximum(np.linalg.norm(tang, axis=1, keepdims=True), 1e-12)
+    F_f = (-(cp_f[:, None] * n) + ct_f[:, None] * tang) * A[:, None]
+    F_f = F_f.sum(0)
+    # bridge (Wilmoth): sin^2(pi (3/8 + 1/8 log10 Kn)) between Kn = 1e-3 and 10
+    if Kn <= 1e-3:
+        w = 0.0
+    elif Kn >= 10.0:
+        w = 1.0
+    else:
+        w = np.sin(np.pi * (3.0 / 8.0 + np.log10(Kn) / 8.0)) ** 2
+    F = (1 - w) * F_c + w * F_f
+    r = c - np.array([x_ref, 0.0, 0.0])
+    # moments of each panel force with the same bridge
+    dF_c = -(cp_c[:, None] * n * A[:, None])
+    dF_f = (-(cp_f[:, None] * n) + ct_f[:, None] * tang) * A[:, None]
+    Mz = ((1 - w) * np.cross(r, dF_c) + w * np.cross(r, dF_f)).sum(0)[2]
+    CF = F / S_ref
+    CA, CN = -CF[0], CF[1]
+    CD = float(CF @ u)
+    lift_dir = np.array([np.sin(al), np.cos(al), 0.0])      # perpendicular to u, toward +y side
+    CL = float(CF @ lift_dir)
+    Cm = Mz / (S_ref * L)
+    return dict(CA=float(CA), CN=float(CN), CD=CD, CL=CL, Cm=float(Cm), w_fm=float(w), S_ref=S_ref, L=L)
+
+
+# ------------------------------------------------------------------ pitch control
+def center_of_pressure(panels, alpha, M=10.0):
+    """Axial position of the centre of pressure [m from the aft end] at one angle of attack: the
+    ship is trimmed there when its centre of mass sits at this x (Cm = 0)."""
+    c = aero_coefficients(panels, alpha, M, Kn=1e-5)
+    return 0.42 * c["L"] - c["Cm"] * c["L"] / c["CN"], c
+
+
+def flap_authority(alpha, settings=((0, 0, 0, 0), (40, 40, 0, 0), (80, 80, 0, 0), (0, 0, 40, 40), (0, 0, 80, 80)),
+                   h=0.3, verbose=True):
+    """Centre of pressure for flap settings (deflection = folding the flap toward the belly, away from
+    the flat, fully exposed position): how far the flaps move it, i.e. the band of centre-of-mass
+    positions the ship can trim at this angle of attack. Rows (aft, fwd, x_cp, CD, CL)."""
+    rows = []
+    for fl in settings:
+        xcp, c = center_of_pressure(ship_panels(fl, h=h), alpha)
+        rows.append((fl[0], fl[2], xcp, c["CD"], c["CL"]))
+        if verbose:
+            print(f"  aft flaps {fl[0]:3.0f} deg, forward {fl[2]:3.0f} deg: centre of pressure {xcp:5.2f} m "
+                  f"from the aft end, L/D {c['CL'] / c['CD']:.3f}")
+    return np.array(rows, float)
+
+
+# ------------------------------------------------------------------ trajectory
+@dataclass
+class EntryConfig:
+    h0: float = 120e3             # entry interface [m]
+    v0: float = 7600.0            # inertial ~ relative speed there [m/s] (non-rotating Earth)
+    gamma0: float = -1.2          # flight-path angle [deg]
+    mass: float = 1.4e5           # ship at entry [kg] (V3 dry mass + landing propellant: a guess)
+    aoa: float = 65.0             # belly-first angle of attack [deg]
+    bank: float = 50.0            # bank angle [deg] (0 = lift straight up)
+    bank_end_h: float = 25e3      # roll back to lift-up below this altitude
+    R_nose: float = 4.5           # heating reference radius: the belly's radius (a cylinder ~ a sphere / sqrt 2)
+    emissivity: float = 0.85      # tile surface
+    h_end: float = 20e3           # stop [m]
+    dt: float = 0.5               # [s]
+    flaps: tuple = None           # (aft, aft, fwd, fwd) deg folded toward the belly; None = all flat
+    panel_h: float = 0.3          # surface-mesh spacing [m]
+
+
+def fly(cfg: EntryConfig, aero_mach=(30.0, 20.0, 15.0, 10.0, 7.0, 5.0, 3.0), verbose=True):
+    """Integrate the entry; returns dict of time histories and the aerodynamic tables used."""
+    flaps = tuple(cfg.flaps) if cfg.flaps is not None else (0.0, 0.0, 0.0, 0.0)
+    pan = ship_panels(flaps, h=cfg.panel_h, verbose=verbose)
+    # aero at a few Mach numbers for the continuum part (Cp_max depends weakly on Mach)
+    aero_cont = {M: aero_coefficients(pan, cfg.aoa, M, Kn=1e-5) for M in aero_mach}
+    S_ref = aero_cont[aero_mach[0]]["S_ref"]
+    x_cp, _ = center_of_pressure(pan, cfg.aoa)
+    if verbose:
+        print(f"centre of pressure at {cfg.aoa:.0f} deg: {x_cp:.2f} m from the aft end (the centre of mass must sit "
+              f"there to trim; the flaps move it, see --flap-authority)")
+        c = aero_cont[10.0] if 10.0 in aero_cont else aero_cont[aero_mach[0]]
+        print(f"flaps {flaps[0]:.0f}/{flaps[2]:.0f} deg: continuum CD {c['CD']:.3f}  CL {c['CL']:.3f}  L/D {c['CL'] / c['CD']:.3f}  "
+              f"Cm {c['Cm']:+.4f}; ballistic coefficient m / (CD S) = {cfg.mass / (c['CD'] * S_ref):.0f} kg/m^2")
+    mach_grid = np.array(sorted(aero_cont))
+
+    def aero(M, Kn):
+        if Kn > 1e-3:
+            return aero_coefficients(pan, cfg.aoa, max(M, 1.5), Kn)
+        cs = [aero_cont[m] for m in mach_grid]
+        Mi = float(np.clip(M, mach_grid[0], mach_grid[-1]))
+        return {k: float(np.interp(Mi, mach_grid, [c[k] for c in cs])) for k in ("CD", "CL", "Cm", "CA", "CN")}
+
+    t, h, V, gam, s = 0.0, cfg.h0, cfg.v0, np.radians(cfg.gamma0), 0.0
+    out = {k: [] for k in ("t", "h", "V", "gamma", "s", "M", "q", "Kn", "Re", "CD", "CL", "nload", "q_stag",
+                           "T_stag", "regime")}
+    L_ref = pan["length"]
+    while h > cfg.h_end and t < 4000.0:
+        T, p, rho, a, lam = atmosphere_hi(h)
+        M = V / a
+        Kn = lam / L_ref
+        mu = 1.716e-5 * (T / 273.15) ** 1.5 * (273.15 + 110.4) / (T + 110.4)
+        Re = rho * V * L_ref / mu
+        c = aero(M, Kn)
+        qd = 0.5 * rho * V * V
+        D = qd * S_ref * c["CD"]
+        Lf = qd * S_ref * c["CL"]
+        r = R_E + h
+        g = MU_E / r ** 2
+        bank = np.radians(cfg.bank if h > cfg.bank_end_h else 0.0)
+        dV = -D / cfg.mass - g * np.sin(gam)
+        dg = (Lf * np.cos(bank) / cfg.mass - (g - V * V / r) * np.cos(gam)) / V
+        dh = V * np.sin(gam)
+        ds = V * np.cos(gam) * R_E / r
+        # heating at the reference radius (continuum correlation; transitional / free-molecular:
+        # bridged to the free-molecular flux 0.5 rho V^3 x accommodation, which is the upper bound)
+        q_cont = K_SG * np.sqrt(rho / cfg.R_nose) * V ** 3
+        q_fm = 0.5 * rho * V ** 3 * 0.9
+        w = 0.0 if Kn <= 1e-3 else (1.0 if Kn >= 10 else np.sin(np.pi * (3 / 8 + np.log10(Kn) / 8)) ** 2)
+        q_s = (1 - w) * q_cont + w * min(q_fm, q_cont)
+        T_w = (q_s / (cfg.emissivity * SIGMA)) ** 0.25
+        regime = "free molecular" if Kn > 10 else ("transitional" if Kn > 1e-3 else
+                                                    ("continuum, real gas" if M > 6 else "continuum"))
+        for k, v_ in (("t", t), ("h", h), ("V", V), ("gamma", np.degrees(gam)), ("s", s), ("M", M), ("q", qd),
+                      ("Kn", Kn), ("Re", Re), ("CD", c["CD"]), ("CL", c["CL"]),
+                      ("nload", np.hypot(D, Lf) / (cfg.mass * G0)), ("q_stag", q_s), ("T_stag", T_w),
+                      ("regime", regime)):
+            out[k].append(v_)
+        # RK2 (Heun) on (V, gamma, h, s)
+        V1, g1, h1, s1 = V + cfg.dt * dV, gam + cfg.dt * dg, h + cfg.dt * dh, s + cfg.dt * ds
+        T2, p2, rho2, a2, lam2 = atmosphere_hi(max(h1, 0.0))
+        c2 = aero(V1 / a2, lam2 / L_ref)
+        qd2 = 0.5 * rho2 * V1 * V1
+        r2 = R_E + h1
+        g2 = MU_E / r2 ** 2
+        dV2 = -qd2 * S_ref * c2["CD"] / cfg.mass - g2 * np.sin(g1)
+        dg2 = (qd2 * S_ref * c2["CL"] * np.cos(bank) / cfg.mass - (g2 - V1 * V1 / r2) * np.cos(g1)) / V1
+        V += 0.5 * cfg.dt * (dV + dV2)
+        gam += 0.5 * cfg.dt * (dg + dg2)
+        h += 0.5 * cfg.dt * (dh + V1 * np.sin(g1))
+        s += 0.5 * cfg.dt * (ds + V1 * np.cos(g1) * R_E / r2)
+        t += cfg.dt
+    res = {k: (np.array(v) if k != "regime" else v) for k, v in out.items()}
+    res.update(flaps=flaps, panels=pan, S_ref=S_ref, cfg=asdict(cfg), x_cp=x_cp)
+    return res
+
+
+def surface_heating(res, k=None):
+    """Heat flux and radiative-equilibrium temperature on every panel at history index k (default:
+    peak stagnation heating): q = q_stag(R_nose) (cos t)^1.5 on windward panels, 3 % of it on the
+    lee side; returns (q [W/m^2], T [K]) per panel."""
+    if k is None:
+        k = int(np.argmax(res["q_stag"]))
+    pan = res["panels"]
+    cfg = res["cfg"]
+    al = np.radians(cfg["aoa"])
+    u = np.array([-np.cos(al), np.sin(al), 0.0])
+    cos_t = -(pan["n"] @ u)
+    q_s = res["q_stag"][k]
+    q = np.where(cos_t > 0, q_s * np.clip(cos_t, 0, 1) ** 1.5, 0.03 * q_s)
+    T = (q / (cfg["emissivity"] * SIGMA)) ** 0.25
+    return q, T, k
+
+
+# ------------------------------------------------------------------ report
+def report(res, out):
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    os.makedirs(out, exist_ok=True)
+    INK, MUTED, GRID = "#191919", "#666666", "#e8e8e8"
+    CAT = ["#257de0", "#f47230", "#00b894", "#f2a600"]
+    plt.rcParams.update({"font.size": 10, "axes.edgecolor": GRID, "axes.labelcolor": MUTED, "xtick.color": MUTED,
+                         "ytick.color": MUTED, "axes.spines.top": False, "axes.spines.right": False,
+                         "axes.grid": True, "grid.color": GRID, "legend.frameon": False, "axes.titleweight": "bold",
+                         "axes.titlecolor": INK, "axes.titlesize": 11, "axes.titlelocation": "left"})
+    t = res["t"]
+    hk = res["h"] / 1e3
+    fig, axs = plt.subplots(2, 3, figsize=(15, 8))
+    # regime bands on the altitude-time plot
+    reg = np.array(res["regime"])
+    cols = {"free molecular": "#eef3fb", "transitional": "#fdf1e6", "continuum, real gas": "#fbeaea", "continuum": "#eefaf3"}
+    ax = axs[0, 0]
+    for name, col in cols.items():
+        m = reg == name
+        if m.any():
+            ax.fill_between(t, 0, 130, where=m, color=col, step="mid", label=name)
+    ax.plot(t, hk, color=CAT[0], lw=2)
+    ax.set_ylim(0, 125)
+    ax.set_title("Altitude [km] and flow regime")
+    ax.legend(loc="upper right", fontsize=8)
+    axs[0, 1].plot(res["V"] / 1e3, hk, color=CAT[0], lw=2)
+    axs[0, 1].set_title("Altitude [km] vs speed [km/s]")
+    axs[0, 1].invert_xaxis()
+    axs[0, 2].plot(t, res["q_stag"] / 1e4, color=CAT[1], lw=2)
+    axs[0, 2].set_title("Belly heat flux (reference radius) [W/cm^2]")
+    axs[1, 0].plot(t, res["T_stag"], color=CAT[1], lw=2)
+    axs[1, 0].set_title("Tile surface temperature, radiative equilibrium [K]")
+    axs[1, 1].plot(t, res["nload"], color=CAT[2], lw=2)
+    axs[1, 1].set_title("Aerodynamic load [g]")
+    axs[1, 2].plot(t, res["q"] / 1e3, color=CAT[3], lw=2)
+    axs[1, 2].set_title("Dynamic pressure [kPa]")
+    for ax in axs.ravel():
+        ax.set_xlabel("time since entry interface [s]" if ax is not axs[0, 1] else "speed [km/s]")
+    fig.suptitle(f"Starship entry from orbit: AoA {res['cfg']['aoa']:.0f} deg, bank {res['cfg']['bank']:.0f} deg, "
+                 f"flaps {res['flaps'][0]:.0f}/{res['flaps'][2]:.0f} deg (engineering model)", x=0.01, ha="left", fontsize=13,
+                 fontweight="bold", color=INK)
+    fig.tight_layout()
+    fig.savefig(os.path.join(out, "reentry_trajectory.png"), dpi=150)
+    plt.close(fig)
+    k = int(np.argmax(res["q_stag"]))
+    summ = dict(peak_heating=dict(t_s=float(t[k]), altitude_km=float(hk[k]), speed_km_s=float(res["V"][k] / 1e3),
+                                  mach=float(res["M"][k]), q_W_cm2=float(res["q_stag"][k] / 1e4),
+                                  tile_T_K=float(res["T_stag"][k]), regime=res["regime"][k]),
+                peak_load_g=float(res["nload"].max()), peak_q_kPa=float(res["q"].max() / 1e3),
+                downrange_km=float(res["s"][-1] / 1e3), duration_s=float(t[-1]),
+                heat_load_MJ_m2=float(np.trapezoid(res["q_stag"], t) / 1e6),
+                flaps_deg=list(res["flaps"]), x_cp_m=float(res["x_cp"]), ballistic_coefficient=float(res["cfg"]["mass"] / (np.mean(res["CD"][-20:]) * res["S_ref"])))
+    with open(os.path.join(out, "reentry_summary.json"), "w") as fh:
+        json.dump(summ, fh, indent=1)
+    np.savez_compressed(os.path.join(out, "reentry_history.npz"),
+                        **{k_: np.asarray(v) for k_, v in res.items() if k_ not in ("panels", "cfg", "flaps", "regime")})
+    return summ
+
+
+def picture(res, path, width=1800, height=1000):
+    """The ship coloured by the radiative-equilibrium tile temperature at peak heating: belly
+    (windward) and side views, the flow arrow at the angle of attack."""
+    import pyvista as pv
+    pan = res["panels"]
+    q, T, k = surface_heating(res)
+    mesh = pv.PolyData(pan["verts"], np.column_stack([np.full(len(pan["faces"]), 3), pan["faces"]]).ravel())
+    mesh.cell_data["T"] = T
+    L = pan["length"]
+    al = np.radians(res["cfg"]["aoa"])
+    u = np.array([-np.cos(al), np.sin(al), 0.0])
+    clim = [300, max(1800.0, float(T.max()))]
+    pl = pv.Plotter(off_screen=True, window_size=(width, height), shape=(1, 2), border=False)
+    for j, (title, eye) in enumerate((("windward (belly) side", np.array([0.0, -1.0, 0.25])),
+                                      ("side view: belly at the bottom", np.array([0.0, -0.15, 1.0])))):
+        pl.subplot(0, j)
+        pl.set_background("#0b0d10")
+        pl.add_mesh(mesh.copy(), scalars="T", cmap="inferno", clim=clim, show_scalar_bar=(j == 1),
+                    scalar_bar_args=dict(title="Tile temperature [K]", color="white", vertical=True,
+                                         position_x=0.86, position_y=0.2, height=0.6, fmt="%.0f"))
+        if j == 1:
+            c0 = np.array([0.55 * L, 0, 0]) - 22 * u
+            pl.add_mesh(pv.Arrow(start=c0, direction=u, scale=14, tip_length=0.25, shaft_radius=0.04), color="#7fb8ff")
+            pl.add_text("flow", position=(0.06, 0.12), viewport=True, font_size=11, color="#7fb8ff")
+        ctr = np.array([0.5 * L, 0, 0])
+        pl.camera_position = [ctr + 135 * eye / np.linalg.norm(eye), ctr, (0, 1, 0) if j == 1 else (0, 0, 1)]
+        pl.add_text(title, position="lower_left", font_size=11, color="#c9d1d9")
+    pl.subplot(0, 0)
+    pl.add_text(f"Peak heating {res['t'][k]:.0f} s after entry: {res['h'][k] / 1e3:.0f} km, {res['V'][k] / 1e3:.2f} km/s, "
+                f"{res['q_stag'][k] / 1e4:.0f} W/cm^2, tiles up to {T.max():.0f} K", position="upper_left",
+                font_size=12, color="white")
+    pl.screenshot(path)
+    return path
+
+
+def main(argv=None):
+    import argparse
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    d = EntryConfig()
+    ap.add_argument("--h0", type=float, default=d.h0)
+    ap.add_argument("--v0", type=float, default=d.v0)
+    ap.add_argument("--gamma0", type=float, default=d.gamma0, help="entry flight-path angle [deg]")
+    ap.add_argument("--mass", type=float, default=d.mass)
+    ap.add_argument("--aoa", type=float, default=d.aoa)
+    ap.add_argument("--bank", type=float, default=d.bank)
+    ap.add_argument("--flaps", type=float, nargs=4, default=None, help="aft 90, aft 270, fwd 90, fwd 270 [deg]")
+    ap.add_argument("--dt", type=float, default=d.dt)
+    ap.add_argument("--panel-h", type=float, default=d.panel_h, help="surface mesh spacing [m]")
+    ap.add_argument("--flap-authority", action="store_true", help="also tabulate the centre of pressure vs flaps")
+    ap.add_argument("--out", default="results/reentry_orbit")
+    a = ap.parse_args(argv)
+    cfg = EntryConfig(h0=a.h0, v0=a.v0, gamma0=a.gamma0, mass=a.mass, aoa=a.aoa, bank=a.bank,
+                      flaps=tuple(a.flaps) if a.flaps else None, dt=a.dt, panel_h=a.panel_h)
+    res = fly(cfg)
+    summ = report(res, a.out)
+    if a.flap_authority:
+        tab = flap_authority(cfg.aoa, h=cfg.panel_h)
+        np.savetxt(os.path.join(a.out, "flap_authority.csv"), tab, delimiter=",", fmt="%.4f",
+                   header="aft_deg,fwd_deg,x_cp_m,CD,CL", comments="")
+    try:
+        picture(res, os.path.join(a.out, "reentry_tiles.png"))
+    except Exception as e:                                   # noqa: BLE001
+        print("picture skipped:", e)
+    ph = summ["peak_heating"]
+    print(f"peak heating {ph['q_W_cm2']:.0f} W/cm^2 at {ph['altitude_km']:.0f} km, {ph['speed_km_s']:.2f} km/s "
+          f"(Mach {ph['mach']:.0f}, {ph['regime']}); tile ~{ph['tile_T_K']:.0f} K; peak load {summ['peak_load_g']:.1f} g; "
+          f"downrange {summ['downrange_km']:.0f} km in {summ['duration_s']:.0f} s")
+    print(f"wrote {a.out}: reentry_trajectory.png, reentry_tiles.png, reentry_summary.json")
+    return summ
+
+
+if __name__ == "__main__":
+    main()
