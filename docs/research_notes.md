@@ -61,8 +61,8 @@ launch-abort work:
   - Earth's rotation (`--rotate`, Coriolis and centrifugal terms; entry latitude and heading);
   - a target point (`--target LAT LON`): heading-error bank reversals, Shuttle-style;
   - dispersions (`--dispersions N`): range error comes from lift-to-drag, not density.
-- **Next (guidance):** a predictor-corrector that re-plans the bank magnitude in flight (Lu's
-  FNPEG, 2014) to close the ~100 km range error the dispersions show.
+  - predictor-corrector guidance (`--guidance replan`, after Lu's FNPEG, 2014), with lift and drag
+    estimated from the accelerations: the 99 km median miss under dispersions becomes 0.6 km.
 - **Next:**
   - fill the CFD aero table on the GPU;
 
@@ -102,6 +102,7 @@ launch-abort work:
 - NASA NTRS: OVERFLOW underexpanded jet impingement validation (ntrs.nasa.gov 20110011271)
 - NASA NTRS: LAVA Artemis launch simulations, SC2023 (ntrs.nasa.gov 20230016394); LAVA AMS seminar
   2025 (20250006248)
+- Lu, "Entry guidance: a unified method", J. Guidance, Control, and Dynamics 37 (2014) 713-728
 - Abgrall, "How to prevent pressure oscillations in multicomponent flow calculations", J. Comput.
   Phys. 125 (1996)
 - Space.com, newspaceeconomy.ca, satnews.com (2025-26): Starship V3 changes (ship ~2 m taller than

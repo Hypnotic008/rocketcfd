@@ -140,6 +140,8 @@ guessed aero coefficients in CatchSim (`quatsim/aero.py`).
     an entry latitude and heading. It also fixed an older heading-equation bug that only showed
     off the equator.
   - `--target LAT LON`: flies to a point with heading-error bank reversals; 2 km miss over 4000 km.
+  - `--guidance replan`: predictor-corrector bank guidance; under density, lift, drag and mass
+    dispersions it lands within 1 km of the target (median 0.6 km), against 99 km with the bank held.
   - Tile hot spots: flap-hinge gap heating, belly-edge crossflow, leeward reattachment.
   - The film has a ground-track inset with the target and the bank.
 * **CatchSim** (the catch video): a hot-staging prologue with a Starship model (its engines inside
@@ -1142,8 +1144,13 @@ python -m rocketcfd.reentry --cfd-table results/reentry_table/reentry_aero.csv -
    - `--dispersions N` flies it N times with density (15 %), lift (10 %), drag (5 %) and mass (3 %)
      dispersed and the bank held (`reentry_dispersions.png`). With 30 flights, crossrange stays
      within ±15 km, so the heading reversals work. Downrange spreads ~450 km (median miss 100 km),
-     almost all from lift-to-drag: +120 km per +10 % L/D, ~1 km per +10 % density. Next: re-plan
-     the bank magnitude in flight (predictor-corrector) to close the range.
+     almost all from lift-to-drag: +120 km per +10 % L/D, ~1 km per +10 % density.
+   - `--guidance replan`: a predictor-corrector re-plans the bank magnitude every 30 s. It flies
+     its own nominal model ahead from the current state (4 s steps) and picks the bank that zeroes
+     the range to go. The model's lift and drag are scaled by the ratio of the measured
+     accelerations to the predicted ones, as in FNPEG-type guidance (Lu 2014).
+     Over the same 30 dispersed flights: median miss 0.6 km, 90 % within 1 km, worst 6.7 km. With
+     the bank held, the median miss was 99 km and the worst 255 km.
 4. **Tile heating by area.** Done as engineering factors (`surface_heating(hot_spots=True)`,
    the default): gap heating along the flap hinges (2.5× within 0.8 m, from Shuttle elevon-cove
    and gap data), crossflow spilling over the belly's edges, and leeward vortex reattachment.
