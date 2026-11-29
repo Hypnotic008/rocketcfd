@@ -989,8 +989,9 @@ It runs on the CPU and takes seconds. The model:
 * **Aerodynamics.** Modified Newtonian panels plus free-molecular panels, bridged by the Knudsen
   number. At 65° the ship has L/D 0.39 and a ballistic coefficient of ~250 kg/m².
 * **Pitch.** It computes the centre of pressure and how far the flaps move it
-  (`--flap-authority`): folding the aft flaps 80° moves it ~1.8 m forward; folding the forward
-  flaps moves it ~0.9 m aft. The ship trims where its centre of mass sits inside that band.
+  (`--flap-authority`): folding the aft flaps 80° moves it ~2.0 m forward (less area at the tail);
+  folding the forward flaps moves it ~0.5 m aft. (A sign error in the centre-of-pressure formula
+  was fixed on Nov 29.) The ship trims where its centre of mass sits inside that band.
 * **Heating.** Sutton-Graves at the belly's radius (4.5 m), spread over the windward side by
   incidence (sin^1.5). Tiles are taken at radiative equilibrium (ε 0.85).
 * **Trajectory.** 3-DOF over a spherical, non-rotating Earth (altitude, longitude, latitude,
@@ -1096,8 +1097,17 @@ python -m rocketcfd.reentry --cfd-table results/reentry_table/reentry_aero.csv -
    Mach 15 cylinder is 0.524, against 0.557 from density-ratio scaling (`tests/effective_gamma.py`).
    Below γ 1.35 the case uses explicit local time stepping, because the implicit solver diverges
    there. Still to do: compare against a real-gas reference.
-3. **6-DOF and control.** Bank reversals and range targeting are done. Still to do: pitch
-   dynamics with the flap authority, Earth's rotation, and a target point instead of a range.
+3. **6-DOF and control.** Bank reversals, range targeting and pitch control are done (`--pitch`):
+   - The ship's pitch is integrated with the panel method's moments, tabulated over the angle of
+     attack and both flap pairs' folds.
+   - The centre of mass trims at 65° with both pairs at 40°.
+   - A PID controller folds the aft and forward flaps differentially, with 20°/s actuators and
+     0-80° travel.
+   - Thrusters hold the attitude below 300 Pa of dynamic pressure.
+   - With `--aoa-final 50` it flies a 65° to 50° pitch-down between Mach 8 and 3 within 0.6° of
+     the command (figure `reentry_pitch.png`).
+
+   Still to do: Earth's rotation, and a target point instead of a range.
 4. **Tile heating by area.** Combine the windward heating map with the flap hinge and leeward
    hot spots (flight footage shows these).
 5. **Films from the CFD.** The plasma sheath in the film is drawn from the heat flux. Next, take

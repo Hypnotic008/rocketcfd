@@ -183,7 +183,8 @@ def center_of_pressure(panels, alpha, M=10.0):
     """Axial position of the centre of pressure [m from the aft end] at one angle of attack: the
     ship is trimmed there when its centre of mass sits at this x (Cm = 0)."""
     c = aero_coefficients(panels, alpha, M, Kn=1e-5)
-    return 0.42 * c["L"] - c["Cm"] * c["L"] / c["CN"], c
+    # Mz about x falls by CN q S per metre forward: zero at x_ref + Cm L / CN
+    return 0.42 * c["L"] + c["Cm"] * c["L"] / c["CN"], c
 
 
 def flap_authority(alpha, settings=((0, 0, 0, 0), (40, 40, 0, 0), (80, 80, 0, 0), (0, 0, 40, 40), (0, 0, 80, 80)),
@@ -218,6 +219,14 @@ class EntryConfig:
     flaps: tuple = None           # (aft, aft, fwd, fwd) deg folded toward the belly; None = all flat
     panel_h: float = 0.3          # surface-mesh spacing [m]
     cfd_table: str = None         # reentry_aero.csv from cases/reentry_aero_table.py: used below its top Mach
+    pitch: bool = False           # pitch dynamics: the flaps hold the angle of attack (see pitch_table)
+    flap_mid: float = 40.0        # pitch control: both flaps' mid fold [deg]; the CG trims there at aoa
+    pitch_kp: float = 4.0         # flap differential per degree of angle-of-attack error [deg/deg]
+    pitch_kd: float = 3.0         # ... per deg/s of angle-of-attack rate [deg s/deg]
+    pitch_ki: float = 0.6         # ... per deg s of integrated error [deg/(deg s)] (no steady-state error)
+    flap_rate: float = 20.0       # flap actuator rate limit [deg/s]
+    q_rcs: float = 300.0          # below this dynamic pressure [Pa] the thrusters hold the attitude
+    aoa_final: float = None       # pitch control: angle of attack commanded below Mach 3 (from aoa above Mach 8)
     reversals: bool = True        # bank reversals keep the crossrange inside a deadband
     deadband_km: float = 40.0     # crossrange deadband at entry speed (shrinks to 1/4 as the ship slows)
 
@@ -265,6 +274,30 @@ def target_range(cfg: EntryConfig, range_km, lo=0.0, hi=120.0, tol_km=5.0, verbo
     return mid, res
 
 
+def pitch_table(alpha0, flap_mid, h=0.3, alphas=np.arange(30.0, 91.0, 5.0), folds=np.arange(0.0, 81.0, 20.0),
+                verbose=True):
+    """Continuum aerodynamics over angle of attack x aft fold x forward fold (both flaps of a pair
+    together), moments about the centre of mass that trims at alpha0 with both pairs at flap_mid.
+    Returns dict(x_cg, interp(name) -> RegularGridInterpolator over (alpha, aft, fwd))."""
+    from scipy.interpolate import RegularGridInterpolator
+    pan0 = ship_panels((flap_mid, flap_mid, flap_mid, flap_mid), h=h)
+    x_cg, _ = center_of_pressure(pan0, alpha0)
+    data = {k: np.zeros((len(alphas), len(folds), len(folds))) for k in ("CD", "CL", "Cm")}
+    for i, fa in enumerate(folds):
+        for j, ff in enumerate(folds):
+            pan = ship_panels((fa, fa, ff, ff), h=h)
+            for k, al in enumerate(alphas):
+                c = aero_coefficients(pan, al, 10.0, Kn=1e-5, x_ref=x_cg)
+                for n_ in data:
+                    data[n_][k, i, j] = c[n_]
+    if verbose:
+        print(f"pitch table: {len(alphas)} angles x {len(folds)}^2 flap folds; centre of mass at {x_cg:.2f} m "
+              f"(trims at {alpha0:.0f} deg with both pairs at {flap_mid:.0f} deg)")
+    grid = (alphas, folds, folds)
+    ints = {n_: RegularGridInterpolator(grid, a_, bounds_error=False, fill_value=None) for n_, a_ in data.items()}
+    return dict(x_cg=x_cg, interp=ints, alphas=alphas, folds=folds)
+
+
 def fly(cfg: EntryConfig, aero_mach=(30.0, 20.0, 15.0, 10.0, 7.0, 5.0, 3.0), verbose=True):
     """Integrate the entry; returns dict of time histories and the aerodynamic tables used."""
     flaps = tuple(cfg.flaps) if cfg.flaps is not None else (0.0, 0.0, 0.0, 0.0)
@@ -298,6 +331,25 @@ def fly(cfg: EntryConfig, aero_mach=(30.0, 20.0, 15.0, 10.0, 7.0, 5.0, 3.0), ver
                     out[k] = w * float(np.interp(Mc, cfd["mach"], cfd[k])) + (1 - w) * out[k]
         return out
 
+    PT = pitch_table(cfg.aoa, cfg.flap_mid, h=cfg.panel_h, verbose=verbose) if cfg.pitch else None
+    I_yy = cfg.mass * pan["length"] ** 2 / 12.0                      # a uniform rod about its middle
+    flap = {"a": cfg.flap_mid, "f": cfg.flap_mid, "cmd": cfg.aoa, "i": 0.0}
+
+    def alpha_cmd(M):
+        if cfg.aoa_final is None:
+            return cfg.aoa
+        return cfg.aoa + (cfg.aoa_final - cfg.aoa) * float(np.clip((8.0 - M) / 5.0, 0.0, 1.0))
+    dt = min(cfg.dt, 0.05) if cfg.pitch else cfg.dt
+
+    def aero_pitch(M, Kn, al):
+        """(CD, CL, Cm) at angle of attack al [deg] and the current flaps; rarefied flow (q tiny)
+        keeps the fixed-attitude coefficients."""
+        c0 = aero(M, Kn)
+        if Kn > 1e-3:
+            return c0["CD"], c0["CL"], 0.0
+        pt = np.array([[al, flap["a"], flap["f"]]])
+        return (float(PT["interp"]["CD"](pt)[0]), float(PT["interp"]["CL"](pt)[0]), float(PT["interp"]["Cm"](pt)[0]))
+
     # 3-DOF over a spherical, non-rotating Earth: state (h, lon, lat, V, gamma, psi), starting on
     # the equator heading east, so downrange = R_E lon and crossrange = R_E lat (to first order).
     # Bank sigma > 0 turns the heading clockwise (toward the south, crossrange < 0); bank reversals
@@ -305,10 +357,15 @@ def fly(cfg: EntryConfig, aero_mach=(30.0, 20.0, 15.0, 10.0, 7.0, 5.0, 3.0), ver
     L_ref = pan["length"]
 
     def deriv(y, sig):
-        h_, lon_, lat_, V_, g_, psi_ = y
+        h_, lon_, lat_, V_, g_, psi_ = y[:6]
         T_, p_, rho_, a_, lam_ = atmosphere_hi(max(h_, 0.0))
-        c_ = aero(V_ / a_, lam_ / L_ref)
         qd_ = 0.5 * rho_ * V_ * V_
+        Cm_ = 0.0
+        if PT is not None:
+            CD_, CL_, Cm_ = aero_pitch(V_ / a_, lam_ / L_ref, np.degrees(y[6]))
+            c_ = dict(CD=CD_, CL=CL_)
+        else:
+            c_ = aero(V_ / a_, lam_ / L_ref)
         D_ = qd_ * S_ref * c_["CD"]
         L_ = qd_ * S_ref * c_["CL"]
         r_ = R_E + h_
@@ -320,14 +377,27 @@ def fly(cfg: EntryConfig, aero_mach=(30.0, 20.0, 15.0, 10.0, 7.0, 5.0, 3.0), ver
                        -D_ / cfg.mass - gr * np.sin(g_),
                        (L_ * np.cos(sig) / cfg.mass - (gr - V_ * V_ / r_) * cg) / V_,
                        (L_ * np.sin(sig) / (cfg.mass * max(cg, 1e-6)) + V_ * cg * np.sin(psi_) * np.tan(lat_) / r_) / V_])
+        if PT is not None:
+            # pitch: alpha' = pitch rate - turn rate of the velocity in the pitch plane; aerodynamic
+            # moment plus pitch damping (Cmq = -1); the thrusters hold the attitude in thin air
+            r_ = R_E + h_
+            gr = MU_E / r_ ** 2
+            wv = (L_ / cfg.mass - (gr - V_ * V_ / r_) * np.cos(g_) * np.cos(sig)) / V_
+            if qd_ < cfg.q_rcs:
+                da, dq = (np.radians(flap["cmd"]) - y[6]) / 2.0, -y[7] / 0.5
+                dy = np.concatenate([dy, [da, dq]])
+            else:
+                Mp = qd_ * S_ref * pan["length"] * (Cm_ - 1.0 * y[7] * pan["length"] / (2 * V_))
+                dy = np.concatenate([dy, [y[7] - wv, Mp / I_yy]])
         return dy, dict(T=T_, rho=rho_, a=a_, lam=lam_, c=c_, qd=qd_, D=D_, L=L_)
 
-    y = np.array([cfg.h0, 0.0, 0.0, cfg.v0, np.radians(cfg.gamma0), np.pi / 2])
+    y = np.array([cfg.h0, 0.0, 0.0, cfg.v0, np.radians(cfg.gamma0), np.pi / 2]
+                 + ([np.radians(cfg.aoa), 0.0] if PT is not None else []))
     t = 0.0
     sign = 1.0
     n_rev = 0
     out = {k: [] for k in ("t", "h", "V", "gamma", "s", "cross", "bank", "M", "q", "Kn", "Re", "CD", "CL", "nload",
-                           "q_stag", "T_stag", "regime")}
+                           "q_stag", "T_stag", "regime", "alpha", "alpha_cmd", "flap_aft", "flap_fwd")}
     while y[0] > cfg.h_end and t < 4000.0:
         h, V = y[0], y[3]
         cross = R_E * y[2]
@@ -356,15 +426,32 @@ def fly(cfg: EntryConfig, aero_mach=(30.0, 20.0, 15.0, 10.0, 7.0, 5.0, 3.0), ver
         for k, v_ in (("t", t), ("h", h), ("V", V), ("gamma", np.degrees(y[4])), ("s", R_E * y[1]), ("cross", cross),
                       ("bank", np.degrees(sig)), ("M", M), ("q", qd), ("Kn", Kn), ("Re", Re), ("CD", c["CD"]),
                       ("CL", c["CL"]), ("nload", np.hypot(st["D"], st["L"]) / (cfg.mass * G0)), ("q_stag", q_s),
-                      ("T_stag", T_w), ("regime", regime)):
+                      ("T_stag", T_w), ("regime", regime),
+                      ("alpha", np.degrees(y[6]) if PT is not None else cfg.aoa), ("alpha_cmd", flap["cmd"]),
+                      ("flap_aft", flap["a"]), ("flap_fwd", flap["f"])):
             out[k].append(v_)
-        # RK2 (Heun), bank held over the step
-        y1 = y + cfg.dt * dy
+        if PT is not None:
+            # flap commands: PD on the angle-of-attack error, differential about the mid fold,
+            # rate- and travel-limited actuators
+            flap["cmd"] = alpha_cmd(M)
+            err = flap["cmd"] - np.degrees(y[6])
+            adot = np.degrees(dy[6])
+            if qd >= cfg.q_rcs:                           # integrate only while the flaps fly the ship
+                flap["i"] = float(np.clip(flap["i"] + err * dt, -40.0 / max(cfg.pitch_ki, 1e-9),
+                                          40.0 / max(cfg.pitch_ki, 1e-9)))   # anti-windup: +/-40 deg of flap
+            u = cfg.pitch_kp * err - cfg.pitch_kd * adot + cfg.pitch_ki * flap["i"]
+            for key, cmd in (("a", cfg.flap_mid + 0.5 * u), ("f", cfg.flap_mid - 0.5 * u)):
+                cmd = float(np.clip(cmd, 0.0, 80.0))
+                step = cfg.flap_rate * dt
+                flap[key] = float(np.clip(cmd, flap[key] - step, flap[key] + step))
+        # RK2 (Heun), bank and flaps held over the step
+        y1 = y + dt * dy
         dy2, _ = deriv(y1, sig)
-        y = y + 0.5 * cfg.dt * (dy + dy2)
-        t += cfg.dt
+        y = y + 0.5 * dt * (dy + dy2)
+        t += dt
     res = {k: (np.array(v) if k != "regime" else v) for k, v in out.items()}
-    res.update(flaps=flaps, panels=pan, S_ref=S_ref, cfg=asdict(cfg), x_cp=x_cp, reversals=n_rev)
+    res.update(flaps=flaps, panels=pan, S_ref=S_ref, cfg=asdict(cfg), x_cp=x_cp, reversals=n_rev,
+               x_cg=(PT["x_cg"] if PT is not None else None))
     return res
 
 
@@ -445,6 +532,23 @@ def report(res, out):
     fig.tight_layout()
     fig.savefig(os.path.join(out, "reentry_trajectory.png"), dpi=150)
     plt.close(fig)
+    if res["cfg"].get("pitch"):
+        fig, ax = plt.subplots(1, 2, figsize=(15, 4.6))
+        ax[0].plot(t, res["alpha_cmd"], color=MUTED, lw=1.2, ls="--", label="commanded")
+        ax[0].plot(t, res["alpha"], color=CAT[0], lw=2, label="flown")
+        ax[0].set_title("Angle of attack [deg]")
+        ax[0].legend(fontsize=8)
+        ax[1].plot(t, res["flap_aft"], color=CAT[1], lw=2, label="aft flaps")
+        ax[1].plot(t, res["flap_fwd"], color=CAT[2], lw=2, label="forward flaps")
+        ax[1].set_title("Flap fold [deg] (0 = flat out, 80 = folded to the belly)")
+        ax[1].legend(fontsize=8)
+        for a_ in ax:
+            a_.set_xlabel("time since entry interface [s]")
+        fig.suptitle(f"Pitch control by the flaps (centre of mass {res['x_cg']:.2f} m from the aft end)", x=0.01,
+                     ha="left", fontsize=13, fontweight="bold", color=INK)
+        fig.tight_layout()
+        fig.savefig(os.path.join(out, "reentry_pitch.png"), dpi=150)
+        plt.close(fig)
     k = int(np.argmax(res["q_stag"]))
     summ = dict(peak_heating=dict(t_s=float(t[k]), altitude_km=float(hk[k]), speed_km_s=float(res["V"][k] / 1e3),
                                   mach=float(res["M"][k]), q_W_cm2=float(res["q_stag"][k] / 1e4),
@@ -613,6 +717,10 @@ def main(argv=None):
     ap.add_argument("--dt", type=float, default=d.dt)
     ap.add_argument("--panel-h", type=float, default=d.panel_h, help="surface mesh spacing [m]")
     ap.add_argument("--flap-authority", action="store_true", help="also tabulate the centre of pressure vs flaps")
+    ap.add_argument("--pitch", action="store_true",
+                    help="pitch dynamics: the flaps hold the angle of attack (PD control, 20 deg/s actuators)")
+    ap.add_argument("--aoa-final", type=float, default=None,
+                    help="with --pitch: angle of attack commanded below Mach 3 (blended in from Mach 8)")
     ap.add_argument("--cfd-table", default=None,
                     help="reentry_aero.csv from cases/reentry_aero_table.py: CFD aerodynamics below its top Mach")
     ap.add_argument("--target-range", type=float, default=None,
@@ -623,7 +731,7 @@ def main(argv=None):
     a = ap.parse_args(argv)
     cfg = EntryConfig(h0=a.h0, v0=a.v0, gamma0=a.gamma0, mass=a.mass, aoa=a.aoa, bank=a.bank,
                       flaps=tuple(a.flaps) if a.flaps else None, dt=a.dt, panel_h=a.panel_h,
-                      cfd_table=a.cfd_table)
+                      cfd_table=a.cfd_table, pitch=a.pitch, aoa_final=a.aoa_final)
     if a.target_range:
         import dataclasses
         b, _ = target_range(cfg, a.target_range)

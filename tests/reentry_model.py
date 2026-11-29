@@ -67,6 +67,13 @@ def main(verbose=True):
     ok &= 50 < hk < 80 and 1300 < Tk < 2000
     if verbose:
         print(f"default entry: peak heating at {hk:.0f} km, tiles {Tk:.0f} K, {res['q_stag'][k] / 1e4:.0f} W/cm^2")
+    # pitch control: the flaps fly a 65 -> 50 deg angle-of-attack schedule (PID, 20 deg/s actuators)
+    rp = R.fly(R.EntryConfig(pitch=True, aoa_final=50.0, panel_h=0.4), verbose=False)
+    sel = rp["q"] > 300
+    perr = float(np.max(np.abs(rp["alpha"] - rp["alpha_cmd"])[sel]))
+    ok &= perr < 1.5
+    if verbose:
+        print(f"pitch control: angle of attack within {perr:.2f} deg of the command (65 -> 50 deg schedule)")
     return bool(ok), (e1, e2, e3, hk, Tk)
 
 
