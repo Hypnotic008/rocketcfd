@@ -296,7 +296,20 @@ def render_evolve(folder, out, style="lava", width=1920, height=1080, fps=30, q=
     files = sorted(glob.glob(os.path.join(sd, "snap_*.npz")))[::every]
     if not files:
         raise SystemExit("no snapshots found")
-    last = _snap_grid(mesh, np.load(files[-1]))
+    rho_inf = float(mesh.get("rho_inf", np.nan))
+
+    def thin_gas_T(g_):
+        """Temperature with gas far thinner than the plume (rho < 30 rho_inf: the near vacuum round a
+        plume at staging altitude, where p / rho is meaningless) counted as ambient."""
+        if not np.isfinite(rho_inf) or style != "plume":
+            return g_
+        rho_ = np.asarray(g_.point_data["rho"], float)
+        T_ = np.asarray(g_.point_data["p"], float) / (np.maximum(rho_, 1e-30) * derived.R_AIR)
+        T_a = float(mesh["p_inf"]) / (rho_inf * derived.R_AIR)
+        g_.point_data["T"] = np.where(rho_ < 30.0 * rho_inf, T_a, T_).astype(np.float32)
+        return g_
+
+    last = thin_gas_T(_snap_grid(mesh, np.load(files[-1])))
     derived.add_to_grid(last, ["Q"])
     ql = q if q is not None else auto_q(last)               # one level for the whole movie
     mrange = [0.0, float(np.nanpercentile(np.asarray(last.point_data["mach"]), 99.5))]
@@ -312,7 +325,7 @@ def render_evolve(folder, out, style="lava", width=1920, height=1080, fps=30, q=
     pl.open_movie(out, framerate=fps, quality=8)
     for i, fpath in enumerate(files):
         snap = np.load(fpath)
-        g = _snap_grid(mesh, snap)
+        g = thin_gas_T(_snap_grid(mesh, snap))
         surf = _surface_from_mesh(mesh, snap["cp"].astype(np.float32) if "cp" in snap else None)
         pl.clear_actors()
         build(pl, g, surf, style, q_level=ql, mach_range=mrange, t_range=trange)
