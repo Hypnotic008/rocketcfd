@@ -207,6 +207,7 @@ class Solver:
         # set with set_state_caps for runs with near-vacuum regions (plumes at altitude)
         self.pr_max = 0.0
         self.v_max = 0.0
+        self.h_max = 0.0
 
         t0 = time.time()
         shape = tuple(m + 2 * NG for m in self.n)
@@ -445,6 +446,14 @@ class Solver:
             ce = np.sqrt(g * Rg * T)
             u = M * ce * d
             q = np.array([dens_scale * pe / (Rg * T), u[0], u[1], u[2], pe], np.float32)
+            # the exhaust's own wave-speed rate on its cells: the jet cells are solid, so the
+            # time step from the fluid cells alone ignores them, and the first steps after a jet
+            # lights into slow or thin air break the CFL limit at the exit (negative densities
+            # that the floors turn into runaway cells: 1e8 K, 100s of km/s, spurious enthalpy)
+            if len(idx):
+                inv = [1.0 / self.widths[k][idx[:, k]] for k in range(3)]
+                rj = sum((abs(float(u[k])) + ce) * inv[k] * (1 if self.n[k] > 1 else 0) for k in range(3))
+                self._jet_rate = max(getattr(self, "_jet_rate", 0.0), float(np.max(rj)))
             cells.append(idx)
             states.append(np.repeat(q[None], len(idx), 0))
             groups.append(np.full(len(idx), ji, np.int32))
@@ -941,7 +950,7 @@ class Solver:
         wp, K, w = self._wp, self._K, self._w
         shape = tuple(self.U.shape[1:])
         self._L(K.prim_kernel, shape, [w[Ukey], self.gamma, self.rho_min, self.p_min, w["W"],
-                                       float(self.pr_max), float(self.v_max)])
+                                       float(self.pr_max), float(self.v_max), float(self.h_max)])
         if self._iface is not None:
             self._iface(self, tkey)
         self._fill_bc(self.W_buf)
@@ -1059,11 +1068,14 @@ class Solver:
             wp.launch(K.rk_tiles_kernel, dim=tiles.shape[0] * 512, inputs=args + [tiles, w[out]],
                       device=self._wdev, stream=self._wp_stream)
 
-    def set_state_caps(self, T_max=None, V_max=None, R=287.05):
-        """Cap the gas temperature p / (rho R) at T_max [K] and the speed at V_max [m/s] (None:
-        off). A cell beyond either is pulled back and written back to the conserved state."""
+    def set_state_caps(self, T_max=None, V_max=None, H_max=None, R=287.05):
+        """Cap the gas temperature p / (rho R) at T_max [K], the speed at V_max [m/s] and the total
+        enthalpy g/(g-1) p/rho + V^2/2 at H_max [J/kg] (None: off). A cell beyond any is pulled
+        back and written back to the conserved state. For plumes into near vacuum: cells drained
+        to the density floor keep their energy and run away (1e5-1e8 K)."""
         self.pr_max = 0.0 if not T_max else float(R * T_max)
         self.v_max = 0.0 if not V_max else float(V_max)
+        self.h_max = 0.0 if not H_max else float(H_max)
 
     def fastest_cell(self):
         """Where the time step is set: dict(x, y, z, rate, rho, p, speed, T, h) of the cell with the
@@ -1089,7 +1101,7 @@ class Solver:
         self._wprim("U")
         self._L(K.rate_kernel, self.n, [w["W"], w["ix"], w["iy"], w["iz"], self._active_flux,
                                         w["mask"], self.gamma, self._vp, w["rate"]])
-        return self.cfl / self.rate_buf.max()
+        return self.cfl / self.rate_buf.max().clamp_min(getattr(self, "_jet_rate", 0.0))
 
     def _step_warp(self, order, want_res=False, local=False, tiles=None, dt_fixed=None):
         """SSP-RK2 step. local: per-cell time steps (steady runs only). tiles: update only
@@ -1108,7 +1120,7 @@ class Solver:
         else:
             self._L(K.rate_kernel, self.n, [w["W"], w["ix"], w["iy"], w["iz"], self._active_flux,
                                             w["mask"], self.gamma, self._vp, w["rate"]])
-            torch.div(self.cfl, self.rate_buf.max(), out=self.dt_buf[0])
+            torch.div(self.cfl, self.rate_buf.max().clamp_min(getattr(self, "_jet_rate", 0.0)), out=self.dt_buf[0])
         if local and dt_fixed is None:
             torch.div(self.cfl, torch.clamp(self.rate_buf, min=1e-30), out=self.dtl_buf)
             # cells this grid does not update (solid, covered by a finer patch) have rate 0 and so a

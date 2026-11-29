@@ -92,7 +92,8 @@ class ReentryPage(QtWidgets.QWidget):
                 ("Lift up, no bank", ["--bank", "0"], "results/reentry_orbit_liftup", False),
                 ("Steeper (-2 deg)", ["--gamma0", "-2"], "results/reentry_orbit_steep", False),
                 ("Flap authority table", ["--flap-authority"], "results/reentry_orbit", False),
-                ("Nominal entry + film", ["--film"], "results/reentry_orbit", False)]
+                ("Nominal entry + film", ["--film"], "results/reentry_orbit", False),
+                ("Land at 2500 km", ["--target-range", "2500"], "results/reentry_orbit_2500km", False)]
         for k, (name, args, out, primary) in enumerate(runs):
             b = QtWidgets.QPushButton(name)
             if primary:
@@ -189,4 +190,6 @@ class ReentryPage(QtWidgets.QWidget):
             f"Peak heating {ph.get('t_s', 0):.0f} s after entry interface at Mach {ph.get('mach', 0):.0f} "
             f"({ph.get('regime', '')}). Flaps aft {fl[0]:.0f} / forward {fl[2]:.0f} deg; centre of pressure "
             f"{j.get('x_cp_m', float('nan')):.1f} m from the aft end (the centre of mass must sit there to trim). "
+            + (f"{j['bank_reversals']} bank reversal(s), ending {abs(j.get('crossrange_km', 0)):.1f} km off the ground "
+               f"track. " if "bank_reversals" in j else "") +
             "Heating is a correlation: read it as +/-30 %.")

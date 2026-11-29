@@ -16,8 +16,10 @@ designed with this split; here, the engineering layer:
     radius, spread over the windward surface by the local incidence (Lees-type sin^1.5),
     scaled down in the transitional regime; radiative-equilibrium tile temperature
     (emissivity 0.85, the tiles re-radiate what reaches them)
-  * trajectory: planar 3-DOF over a spherical Earth (no rotation), constant angle of attack,
-    bank angle for the downrange (lift vector rolled away from vertical)
+  * trajectory: 3-DOF over a spherical Earth (no rotation): altitude, longitude, latitude,
+    speed, flight-path angle and heading; constant angle of attack, the bank angle rolls the
+    lift away from vertical (less lift up, a turn), bank reversals keep the crossrange in a
+    deadband; --target-range finds the bank magnitude for a downrange
 
 Uncertainties: the heating is a correlation (+/-30 % is good for this level), the shock-layer
 radiation (small for Starship's speeds, < 8 km/s) and the catalytic wall are left out; the mass,
@@ -63,7 +65,21 @@ def atmosphere_hi(z):
 
 
 # ------------------------------------------------------------------ surface
+_PANEL_CACHE = {}
+
+
 def ship_panels(flaps=(0.0, 0.0, 0.0, 0.0), h=0.2, verbose=False):
+    key = (tuple(float(f) for f in flaps), float(h))
+    if key not in _PANEL_CACHE:
+        _PANEL_CACHE.clear()                       # one surface at a time (they are ~10-50 MB)
+        _PANEL_CACHE[key] = _ship_panels(flaps, h)
+    out = _PANEL_CACHE[key]
+    if verbose:
+        print(f"ship surface: {len(out['A'])} panels, {out['A'].sum():.0f} m^2 (flaps {tuple(flaps)})")
+    return out
+
+
+def _ship_panels(flaps=(0.0, 0.0, 0.0, 0.0), h=0.2, verbose=False):
     """Triangles of Starship's outer surface (flaps at the given deflections, see
     StarshipParams.flap_deflection): centroids (N, 3), outward unit normals (N, 3), areas (N,),
     plus the mesh (verts, faces) for pictures. Ship frame: x from the aft end, belly toward -y."""
@@ -201,6 +217,52 @@ class EntryConfig:
     dt: float = 0.5               # [s]
     flaps: tuple = None           # (aft, aft, fwd, fwd) deg folded toward the belly; None = all flat
     panel_h: float = 0.3          # surface-mesh spacing [m]
+    cfd_table: str = None         # reentry_aero.csv from cases/reentry_aero_table.py: used below its top Mach
+    reversals: bool = True        # bank reversals keep the crossrange inside a deadband
+    deadband_km: float = 40.0     # crossrange deadband at entry speed (shrinks to 1/4 as the ship slows)
+
+
+def load_cfd_table(path, aoa, verbose=True):
+    """Rows of a reentry_aero.csv at the angle of attack nearest `aoa`, sorted by Mach."""
+    d = np.genfromtxt(path, delimiter=",", names=True)
+    d = np.atleast_1d(d)
+    a_near = d["aoa"][np.argmin(np.abs(d["aoa"] - aoa))]
+    d = np.sort(d[np.abs(d["aoa"] - a_near) < 1e-6], order="mach")
+    if verbose:
+        print(f"CFD aerodynamics from {path}: {len(d)} points at {a_near:g} deg, Mach {d['mach'][0]:g}-{d['mach'][-1]:g} "
+              f"(blended into the panel method above)" + ("" if abs(a_near - aoa) < 1e-6 else
+                                                         f"  WARNING: table angle {a_near:g} deg, flight {aoa:g} deg"))
+    return {k: np.asarray(d[k], float) for k in ("mach", "CA", "CN", "Cm", "CD", "CL")}
+
+
+def target_range(cfg: EntryConfig, range_km, lo=0.0, hi=120.0, tol_km=5.0, verbose=True):
+    """The bank angle (lift rolled away from vertical, constant until bank_end_h) that lands the
+    entry at `range_km` downrange: bisection over full trajectories (more bank, less lift up,
+    shorter range). Returns (bank_deg, result)."""
+    import dataclasses
+    def rng(b):
+        r = fly(dataclasses.replace(cfg, bank=b), verbose=False)
+        return r["s"][-1] / 1e3, r
+    r_lo, res_lo = rng(lo)
+    r_hi, res_hi = rng(hi)
+    if not (r_hi <= range_km <= r_lo):
+        b, res = (lo, res_lo) if range_km > r_lo else (hi, res_hi)
+        if verbose:
+            print(f"target {range_km:.0f} km is outside {r_hi:.0f}-{r_lo:.0f} km (bank {hi:.0f}-{lo:.0f} deg): "
+                  f"using bank {b:.0f} deg")
+        return b, res
+    for _ in range(30):
+        mid = 0.5 * (lo + hi)
+        r_mid, res = rng(mid)
+        if verbose:
+            print(f"  bank {mid:6.2f} deg -> {r_mid:7.1f} km")
+        if abs(r_mid - range_km) < tol_km:
+            return mid, res
+        if r_mid > range_km:
+            lo = mid
+        else:
+            hi = mid
+    return mid, res
 
 
 def fly(cfg: EntryConfig, aero_mach=(30.0, 20.0, 15.0, 10.0, 7.0, 5.0, 3.0), verbose=True):
@@ -218,35 +280,70 @@ def fly(cfg: EntryConfig, aero_mach=(30.0, 20.0, 15.0, 10.0, 7.0, 5.0, 3.0), ver
         print(f"flaps {flaps[0]:.0f}/{flaps[2]:.0f} deg: continuum CD {c['CD']:.3f}  CL {c['CL']:.3f}  L/D {c['CL'] / c['CD']:.3f}  "
               f"Cm {c['Cm']:+.4f}; ballistic coefficient m / (CD S) = {cfg.mass / (c['CD'] * S_ref):.0f} kg/m^2")
     mach_grid = np.array(sorted(aero_cont))
+    cfd = load_cfd_table(cfg.cfd_table, cfg.aoa, verbose) if cfg.cfd_table else None
 
     def aero(M, Kn):
         if Kn > 1e-3:
             return aero_coefficients(pan, cfg.aoa, max(M, 1.5), Kn)
         cs = [aero_cont[m] for m in mach_grid]
         Mi = float(np.clip(M, mach_grid[0], mach_grid[-1]))
-        return {k: float(np.interp(Mi, mach_grid, [c[k] for c in cs])) for k in ("CD", "CL", "Cm", "CA", "CN")}
+        out = {k: float(np.interp(Mi, mach_grid, [c[k] for c in cs])) for k in ("CD", "CL", "Cm", "CA", "CN")}
+        if cfd is not None:
+            # the CFD below its top Mach, blended into the panel method over the next 3 Mach
+            mt = cfd["mach"][-1]
+            w = float(np.clip((mt + 3.0 - M) / 3.0, 0.0, 1.0))
+            if w > 0:
+                Mc = float(np.clip(M, cfd["mach"][0], mt))
+                for k in ("CD", "CL", "Cm", "CA", "CN"):
+                    out[k] = w * float(np.interp(Mc, cfd["mach"], cfd[k])) + (1 - w) * out[k]
+        return out
 
-    t, h, V, gam, s = 0.0, cfg.h0, cfg.v0, np.radians(cfg.gamma0), 0.0
-    out = {k: [] for k in ("t", "h", "V", "gamma", "s", "M", "q", "Kn", "Re", "CD", "CL", "nload", "q_stag",
-                           "T_stag", "regime")}
+    # 3-DOF over a spherical, non-rotating Earth: state (h, lon, lat, V, gamma, psi), starting on
+    # the equator heading east, so downrange = R_E lon and crossrange = R_E lat (to first order).
+    # Bank sigma > 0 turns the heading clockwise (toward the south, crossrange < 0); bank reversals
+    # flip its sign when the crossrange leaves a deadband shrinking with speed.
     L_ref = pan["length"]
-    while h > cfg.h_end and t < 4000.0:
-        T, p, rho, a, lam = atmosphere_hi(h)
+
+    def deriv(y, sig):
+        h_, lon_, lat_, V_, g_, psi_ = y
+        T_, p_, rho_, a_, lam_ = atmosphere_hi(max(h_, 0.0))
+        c_ = aero(V_ / a_, lam_ / L_ref)
+        qd_ = 0.5 * rho_ * V_ * V_
+        D_ = qd_ * S_ref * c_["CD"]
+        L_ = qd_ * S_ref * c_["CL"]
+        r_ = R_E + h_
+        gr = MU_E / r_ ** 2
+        cg = np.cos(g_)
+        dy = np.array([V_ * np.sin(g_),
+                       V_ * cg * np.sin(psi_) / (r_ * np.cos(lat_)),
+                       V_ * cg * np.cos(psi_) / r_,
+                       -D_ / cfg.mass - gr * np.sin(g_),
+                       (L_ * np.cos(sig) / cfg.mass - (gr - V_ * V_ / r_) * cg) / V_,
+                       (L_ * np.sin(sig) / (cfg.mass * max(cg, 1e-6)) + V_ * cg * np.sin(psi_) * np.tan(lat_) / r_) / V_])
+        return dy, dict(T=T_, rho=rho_, a=a_, lam=lam_, c=c_, qd=qd_, D=D_, L=L_)
+
+    y = np.array([cfg.h0, 0.0, 0.0, cfg.v0, np.radians(cfg.gamma0), np.pi / 2])
+    t = 0.0
+    sign = 1.0
+    n_rev = 0
+    out = {k: [] for k in ("t", "h", "V", "gamma", "s", "cross", "bank", "M", "q", "Kn", "Re", "CD", "CL", "nload",
+                           "q_stag", "T_stag", "regime")}
+    while y[0] > cfg.h_end and t < 4000.0:
+        h, V = y[0], y[3]
+        cross = R_E * y[2]
+        # bank reversal: when the crossrange is past the deadband on the side the bank is driving it
+        if cfg.reversals and cfg.bank and h > cfg.bank_end_h:
+            db = cfg.deadband_km * 1e3 * (0.25 + 0.75 * min(V / cfg.v0, 1.0))
+            if (sign > 0 and cross < -db) or (sign < 0 and cross > db):
+                sign = -sign
+                n_rev += 1
+        sig = sign * np.radians(cfg.bank) if h > cfg.bank_end_h else 0.0
+        dy, st = deriv(y, sig)
+        T, rho, a, lam, c, qd = st["T"], st["rho"], st["a"], st["lam"], st["c"], st["qd"]
         M = V / a
         Kn = lam / L_ref
         mu = 1.716e-5 * (T / 273.15) ** 1.5 * (273.15 + 110.4) / (T + 110.4)
         Re = rho * V * L_ref / mu
-        c = aero(M, Kn)
-        qd = 0.5 * rho * V * V
-        D = qd * S_ref * c["CD"]
-        Lf = qd * S_ref * c["CL"]
-        r = R_E + h
-        g = MU_E / r ** 2
-        bank = np.radians(cfg.bank if h > cfg.bank_end_h else 0.0)
-        dV = -D / cfg.mass - g * np.sin(gam)
-        dg = (Lf * np.cos(bank) / cfg.mass - (g - V * V / r) * np.cos(gam)) / V
-        dh = V * np.sin(gam)
-        ds = V * np.cos(gam) * R_E / r
         # heating at the reference radius (continuum correlation; transitional / free-molecular:
         # bridged to the free-molecular flux 0.5 rho V^3 x accommodation, which is the upper bound)
         q_cont = K_SG * np.sqrt(rho / cfg.R_nose) * V ** 3
@@ -256,27 +353,18 @@ def fly(cfg: EntryConfig, aero_mach=(30.0, 20.0, 15.0, 10.0, 7.0, 5.0, 3.0), ver
         T_w = (q_s / (cfg.emissivity * SIGMA)) ** 0.25
         regime = "free molecular" if Kn > 10 else ("transitional" if Kn > 1e-3 else
                                                     ("continuum, real gas" if M > 6 else "continuum"))
-        for k, v_ in (("t", t), ("h", h), ("V", V), ("gamma", np.degrees(gam)), ("s", s), ("M", M), ("q", qd),
-                      ("Kn", Kn), ("Re", Re), ("CD", c["CD"]), ("CL", c["CL"]),
-                      ("nload", np.hypot(D, Lf) / (cfg.mass * G0)), ("q_stag", q_s), ("T_stag", T_w),
-                      ("regime", regime)):
+        for k, v_ in (("t", t), ("h", h), ("V", V), ("gamma", np.degrees(y[4])), ("s", R_E * y[1]), ("cross", cross),
+                      ("bank", np.degrees(sig)), ("M", M), ("q", qd), ("Kn", Kn), ("Re", Re), ("CD", c["CD"]),
+                      ("CL", c["CL"]), ("nload", np.hypot(st["D"], st["L"]) / (cfg.mass * G0)), ("q_stag", q_s),
+                      ("T_stag", T_w), ("regime", regime)):
             out[k].append(v_)
-        # RK2 (Heun) on (V, gamma, h, s)
-        V1, g1, h1, s1 = V + cfg.dt * dV, gam + cfg.dt * dg, h + cfg.dt * dh, s + cfg.dt * ds
-        T2, p2, rho2, a2, lam2 = atmosphere_hi(max(h1, 0.0))
-        c2 = aero(V1 / a2, lam2 / L_ref)
-        qd2 = 0.5 * rho2 * V1 * V1
-        r2 = R_E + h1
-        g2 = MU_E / r2 ** 2
-        dV2 = -qd2 * S_ref * c2["CD"] / cfg.mass - g2 * np.sin(g1)
-        dg2 = (qd2 * S_ref * c2["CL"] * np.cos(bank) / cfg.mass - (g2 - V1 * V1 / r2) * np.cos(g1)) / V1
-        V += 0.5 * cfg.dt * (dV + dV2)
-        gam += 0.5 * cfg.dt * (dg + dg2)
-        h += 0.5 * cfg.dt * (dh + V1 * np.sin(g1))
-        s += 0.5 * cfg.dt * (ds + V1 * np.cos(g1) * R_E / r2)
+        # RK2 (Heun), bank held over the step
+        y1 = y + cfg.dt * dy
+        dy2, _ = deriv(y1, sig)
+        y = y + 0.5 * cfg.dt * (dy + dy2)
         t += cfg.dt
     res = {k: (np.array(v) if k != "regime" else v) for k, v in out.items()}
-    res.update(flaps=flaps, panels=pan, S_ref=S_ref, cfg=asdict(cfg), x_cp=x_cp)
+    res.update(flaps=flaps, panels=pan, S_ref=S_ref, cfg=asdict(cfg), x_cp=x_cp, reversals=n_rev)
     return res
 
 
@@ -311,7 +399,7 @@ def report(res, out):
                          "axes.titlecolor": INK, "axes.titlesize": 11, "axes.titlelocation": "left"})
     t = res["t"]
     hk = res["h"] / 1e3
-    fig, axs = plt.subplots(2, 3, figsize=(15, 8))
+    fig, axs = plt.subplots(2, 4, figsize=(19, 8))
     # regime bands on the altitude-time plot
     reg = np.array(res["regime"])
     cols = {"free molecular": "#eef3fb", "transitional": "#fdf1e6", "continuum, real gas": "#fbeaea", "continuum": "#eefaf3"}
@@ -337,6 +425,20 @@ def report(res, out):
     axs[1, 2].set_title("Dynamic pressure [kPa]")
     for ax in axs.ravel():
         ax.set_xlabel("time since entry interface [s]" if ax is not axs[0, 1] else "speed [km/s]")
+    # ground track (crossrange exaggerated) with the bank reversals, and the bank history
+    ax = axs[0, 3]
+    ax.plot(res["s"] / 1e3, res["cross"] / 1e3, color=CAT[0], lw=2)
+    flips = np.flatnonzero(np.diff(np.sign(res["bank"])) != 0)
+    flips = flips[(np.abs(res["bank"][flips]) > 0) & (np.abs(res["bank"][flips + 1]) > 0)]
+    ax.plot(res["s"][flips] / 1e3, res["cross"][flips] / 1e3, "o", color=CAT[1], ms=5, label="bank reversal")
+    ax.set_title("Ground track: crossrange [km]")
+    ax.set_xlabel("downrange [km]")
+    if len(flips):
+        ax.legend(loc="best", fontsize=8)
+    ax = axs[1, 3]
+    ax.plot(t, res["bank"], color=CAT[2], lw=2)
+    ax.set_title("Bank angle [deg]")
+    ax.set_xlabel("time since entry interface [s]")
     fig.suptitle(f"Starship entry from orbit: AoA {res['cfg']['aoa']:.0f} deg, bank {res['cfg']['bank']:.0f} deg, "
                  f"flaps {res['flaps'][0]:.0f}/{res['flaps'][2]:.0f} deg (engineering model)", x=0.01, ha="left", fontsize=13,
                  fontweight="bold", color=INK)
@@ -348,7 +450,8 @@ def report(res, out):
                                   mach=float(res["M"][k]), q_W_cm2=float(res["q_stag"][k] / 1e4),
                                   tile_T_K=float(res["T_stag"][k]), regime=res["regime"][k]),
                 peak_load_g=float(res["nload"].max()), peak_q_kPa=float(res["q"].max() / 1e3),
-                downrange_km=float(res["s"][-1] / 1e3), duration_s=float(t[-1]),
+                downrange_km=float(res["s"][-1] / 1e3), crossrange_km=float(res["cross"][-1] / 1e3),
+                bank_reversals=int(res.get("reversals", 0)), duration_s=float(t[-1]),
                 heat_load_MJ_m2=float(np.trapezoid(res["q_stag"], t) / 1e6),
                 flaps_deg=list(res["flaps"]), x_cp_m=float(res["x_cp"]), ballistic_coefficient=float(res["cfg"]["mass"] / (np.mean(res["CD"][-20:]) * res["S_ref"])))
     with open(os.path.join(out, "reentry_summary.json"), "w") as fh:
@@ -510,12 +613,22 @@ def main(argv=None):
     ap.add_argument("--dt", type=float, default=d.dt)
     ap.add_argument("--panel-h", type=float, default=d.panel_h, help="surface mesh spacing [m]")
     ap.add_argument("--flap-authority", action="store_true", help="also tabulate the centre of pressure vs flaps")
+    ap.add_argument("--cfd-table", default=None,
+                    help="reentry_aero.csv from cases/reentry_aero_table.py: CFD aerodynamics below its top Mach")
+    ap.add_argument("--target-range", type=float, default=None,
+                    help="downrange to land at [km]: finds the bank angle (replaces --bank)")
     ap.add_argument("--film", action="store_true", help="also make reentry_film.mp4 (a minute or two)")
     ap.add_argument("--film-seconds", type=float, default=24.0)
     ap.add_argument("--out", default="results/reentry_orbit")
     a = ap.parse_args(argv)
     cfg = EntryConfig(h0=a.h0, v0=a.v0, gamma0=a.gamma0, mass=a.mass, aoa=a.aoa, bank=a.bank,
-                      flaps=tuple(a.flaps) if a.flaps else None, dt=a.dt, panel_h=a.panel_h)
+                      flaps=tuple(a.flaps) if a.flaps else None, dt=a.dt, panel_h=a.panel_h,
+                      cfd_table=a.cfd_table)
+    if a.target_range:
+        import dataclasses
+        b, _ = target_range(cfg, a.target_range)
+        cfg = dataclasses.replace(cfg, bank=b)
+        print(f"bank {b:.1f} deg lands the entry {a.target_range:.0f} km downrange")
     res = fly(cfg)
     summ = report(res, a.out)
     if a.flap_authority:

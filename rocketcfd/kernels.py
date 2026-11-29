@@ -372,9 +372,9 @@ def wall_visc(W: wp.array4d(dtype=wp.float32), vp: Visc, i: int, j: int, k: int,
 
 @wp.kernel
 def prim_kernel(U: wp.array4d(dtype=wp.float32), g: float, rmin: float, pmin: float,
-                W: wp.array4d(dtype=wp.float32), prmax: float, vmax: float):
-    """Primitive variables with the density / pressure floors and, when prmax / vmax > 0, a cap on
-    p / rho (temperature) and on the speed. A capped cell is written back to U (that energy is
+                W: wp.array4d(dtype=wp.float32), prmax: float, vmax: float, hmax: float):
+    """Primitive variables with the density / pressure floors and, when prmax / vmax / hmax > 0,
+    caps on p / rho (temperature), the speed and the total enthalpy. A capped cell is written back to U (that energy is
     taken out): near-vacuum cells at the density floor can otherwise reach 1e8 K and 100 km/s and
     set a time step 100x too small for the whole run."""
     i, j, k = wp.tid()
@@ -395,6 +395,17 @@ def prim_kernel(U: wp.array4d(dtype=wp.float32), g: float, rmin: float, pmin: fl
     if prmax > 0.0:
         if p > r * prmax:
             p = r * prmax
+            capped = 1
+    if hmax > 0.0:
+        # total enthalpy: temperature and kinetic energy scaled down together (the Mach number kept)
+        h0 = g / (g - 1.0) * p / r + 0.5 * (u * u + v * v + w * w)
+        if h0 > hmax:
+            f = hmax / h0
+            p = p * f
+            sf = wp.sqrt(f)
+            u = u * sf
+            v = v * sf
+            w = w * sf
             capped = 1
     p = wp.max(p, pmin)
     if capped == 1:

@@ -55,6 +55,21 @@ guessed aero coefficients in CatchSim (`quatsim/aero.py`).
     real flow is untouched.
   - **The log:** it names the cell that sets a collapsed step. The hours to go now come from the
     recent pace.
+* **Engine jets: the root cause of the runaway cells.**
+  - **What went wrong:** the time step was set from the fluid cells only. The jet cells are solid
+    cells holding the exhaust state, so for the first steps after a jet lit, the step came from
+    the slow ambient air and broke the CFL limit at the nozzle exit by ~5x. Into 65 km air that
+    gave negative densities on step 0. The floors then turned them into cells at 1e5-1e8 K and
+    hundreds of km/s, and into gas carrying up to 2.7x the engine's total enthalpy (the
+    5000-6000 K "gas next to the wall" in a coarse test). At sea level the denser air happened
+    to absorb it.
+  - **The fix:** the step now includes the exhaust's own wave speed.
+  - **A total-enthalpy cap:** `--h0-cap`, by default 1.3x the most any engine or the freestream
+    supplies. It catches cells behind the nozzle lip that drain to the density floor but keep
+    their energy. It scales temperature and speed down together, so the Mach number is kept.
+  - **Check:** `tests/jet_vacuum.py`, a Raptor-like jet lighting into 65 km air onto a plate. No
+    negative densities, a steady time step, and after start-up 0.6 % of the gas above 1.1x the
+    jet's total enthalpy (before the fix: up to 50 % and a collapsing step).
 * **Hot staging: forces include the plume impact.** The loads used to drop wall samples above
   1000x the ambient pressure as non-physical. At 65 km that is ~10 kPa, so the plume hitting the
   dome (~2 MPa) was thrown out. The axial forces in the log and in `loads.json` were therefore far
@@ -898,8 +913,12 @@ It runs on the CPU and takes seconds. The model:
   flaps moves it ~0.9 m aft. The ship trims where its centre of mass sits inside that band.
 * **Heating.** Sutton-Graves at the belly's radius (4.5 m), spread over the windward side by
   incidence (sin^1.5). Tiles are taken at radiative equilibrium (ε 0.85).
-* **Trajectory.** Planar 3-DOF over a spherical Earth from 120 km at 7.6 km/s and -1.2°, with a
-  bank angle and lift rolled up below 25 km.
+* **Trajectory.** 3-DOF over a spherical, non-rotating Earth (altitude, longitude, latitude,
+  speed, flight-path angle, heading), from 120 km at 7.6 km/s and -1.2°. The bank angle rolls the
+  lift away from vertical and turns the ship. Bank reversals keep the crossrange inside a deadband
+  (40 km at entry speed, shrinking as it slows), and the lift is rolled straight up below 25 km.
+  The nominal entry makes one reversal and ends 0.7 km off its ground track. The figure shows the
+  ground track with the reversals, and the bank history.
 
 Default entry (140 t, 65° angle of attack, bank 50°):
 
@@ -970,14 +989,33 @@ python cases/starship_reentry.py --flaps 0 0 30 30 --h 0.3 --out results/reentry
 python -m rocketcfd.cinematic results/reentry --mode orbit --style mach
 ```
 
+### CFD aerodynamics in the entry model, and range targeting
+
+`cases/reentry_aero_table.py` runs the CFD case at a set of Mach numbers, each at a plausible
+altitude on the entry. It writes `reentry_aero.csv` in the entry model's convention. With
+`--cfd-table`, `python -m rocketcfd.reentry` uses those coefficients below the table's top Mach,
+blended into the panel method over the next 3 Mach.
+
+`--gamma` (CFD case and table) sets an effective ratio of specific heats. About 1.15-1.2 stands
+in for the dissociating shock layer above Mach ~8: shock stand-off and pressures come much closer
+to real air, temperatures do not.
+
+`--target-range` finds the bank angle that lands the planar entry at a given downrange, by
+bisection over full trajectories.
+
+```bash
+python cases/reentry_aero_table.py --mach 3 5 8 --aoa 65 --h 0.4 --out results/reentry_table
+python -m rocketcfd.reentry --cfd-table results/reentry_table/reentry_aero.csv --target-range 2500
+```
+
 ### Next steps for re-entry
 
-1. **Aero table from the CFD.** Mach 3-8 below 50 km with flap sweeps, to replace Newtonian where
-   CFD is valid. The model then uses the CFD table below Mach 8 and Newtonian above.
-2. **Effective-γ CFD.** Run with γ ≈ 1.15-1.2 to stand in for the dissociated shock layer. This
-   gets shock stand-off and pressures much closer at Mach 10-20, though not the temperatures.
-3. **6-DOF and control.** Pitch with the flap authority from step 1, and bank reversals to fly a
-   downrange target.
+1. **Aero table from the CFD.** Done (above). Still to do: flap sweeps, and runs on the GPU to
+   fill it.
+2. **Effective-γ CFD.** Done (`--gamma`). Still to do: check it against a real-gas reference
+   (shock stand-off on a sphere at Mach 15-20).
+3. **6-DOF and control.** Bank reversals and range targeting are done. Still to do: pitch
+   dynamics with the flap authority, Earth's rotation, and a target point instead of a range.
 4. **Tile heating by area.** Combine the windward heating map with the flap hinge and leeward
    hot spots (flight footage shows these).
 5. **Films from the CFD.** The plasma sheath in the film is drawn from the heat flux. Next, take

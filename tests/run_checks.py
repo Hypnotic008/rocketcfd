@@ -95,6 +95,14 @@ def check_state_caps():
                 f"temperature / speed caps it is back to {dt_cap:.1e} s, an ordinary flow is unchanged")
 
 
+def check_jet_vacuum():
+    import jet_vacuum as jv
+    ok, neg, dt_frac, frac = jv.main(verbose=False)
+    return ok, (f"jet lighting into 65 km air: {neg} negative-density cells in the first steps (time step counts the "
+                f"exhaust), with state caps the step stays at {dt_frac:.2f} of the jet limit, {100 * frac:.1f} % of the "
+                f"gas above 1.1x the jet's total enthalpy after start-up")
+
+
 def check_reentry():
     import reentry_model as rm
     ok, (e1, e2, e3, hk, Tk) = rm.main(verbose=False)
@@ -145,7 +153,7 @@ def check_split_residual():
     return worst < 1e-4, f"split face/divergence residual vs fused kernel: worst relative difference {worst:.1e} (<1e-4)"
 
 
-CHECKS = dict(backends=check_backends, split_residual=check_split_residual, vortex=check_vortex, weno=check_weno, adapt=check_adapt, hotstage=check_hotstage, share_stage=check_share_stage, impingement=check_impingement, tracer=check_tracer, reentry=check_reentry, state_caps=check_state_caps,
+CHECKS = dict(backends=check_backends, split_residual=check_split_residual, vortex=check_vortex, weno=check_weno, adapt=check_adapt, hotstage=check_hotstage, share_stage=check_share_stage, impingement=check_impingement, tracer=check_tracer, reentry=check_reentry, state_caps=check_state_caps, jet_vacuum=check_jet_vacuum,
               shocks=check_shocks, low_mach=check_low_mach,
               patch_blasius=check_patch_blasius, patch_sphere=check_patch_sphere, carbuncle=check_carbuncle,
               patch_turbulent=check_patch_turbulent)

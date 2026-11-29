@@ -74,6 +74,11 @@ def main(argv=None):
                          "1e8 K and shrink the time step 100x")
     ap.add_argument("--v-max", type=float, default=6000.0,
                     help="cap on the gas speed [m/s] (0: off); the exhaust's limit is ~4000 m/s")
+    ap.add_argument("--h0-cap", type=float, default=1.3,
+                    help="cap on the gas total enthalpy, as a multiple of the largest an engine or the "
+                         "freestream supplies (0: off). Adiabatic gas cannot exceed it beyond start-up "
+                         "transients; near-vacuum cells drained to the density floor otherwise keep "
+                         "their energy and run away")
     ap.add_argument("--ship-engines", default="all", choices=["none", "sea-level", "all"])
     ap.add_argument("--ignition", type=float, default=0.02, help="ship engine ramp-up time [s]")
     ap.add_argument("--vac-delay", type=float, default=None,
@@ -241,11 +246,18 @@ def main(argv=None):
     else:
         s = runner = Solver(None, None, None, fs, faces=faces, sdf=sdf, cfl=a.cfl, jets=jets, tracer=not a.no_tracer)
     grids = runner.grids if patches else [runner]
+    # the largest total enthalpy anything brings in: each engine's exit state as the solver holds
+    # it (g/(g-1) p/rho + V^2/2, p/rho = R_exh T_e) and the freestream
+    h0_in = max([3.5 * 287.05 * T + 0.5 * V * V] +
+                [3.5 * float(j_["R"]) * float(j_["T"]) + 0.5 * (float(j_["mach"]) ** 2) * 1.4 * float(j_["R"]) * float(j_["T"])
+                 for j_ in jets])
+    H_max = a.h0_cap * h0_in if a.h0_cap else None
     for g_ in grids:
-        g_.set_state_caps(T_max=a.t_max or None, V_max=a.v_max or None)
-    if a.t_max or a.v_max:
-        print(f"state caps: model temperature <= {a.t_max:.0f} K, speed <= {a.v_max:.0f} m/s "
-              f"(near-vacuum cells; 0 turns them off)")
+        g_.set_state_caps(T_max=a.t_max or None, V_max=a.v_max or None, H_max=H_max)
+    if a.t_max or a.v_max or H_max:
+        print(f"state caps: model temperature <= {a.t_max:.0f} K, speed <= {a.v_max:.0f} m/s, total enthalpy <= "
+              f"{(H_max or 0) / 1e6:.1f} MJ/kg ({a.h0_cap:g} x the engines' {h0_in / 1e6:.2f}) (near-vacuum cells; "
+              f"0 turns a cap off)")
     # each engine on the finest grid holding its exit: cells and the density factor that keeps
     # its mass flow and thrust on the staircased exit disk
     for ji, j in enumerate(jets):

@@ -31,6 +31,9 @@ def main(argv=None):
     ap.add_argument("--tol", type=float, default=5e-4)
     ap.add_argument("--flaps", type=float, nargs=4, default=(0.0, 0.0, 0.0, 0.0),
                     help="flap deflections [deg]: aft +z, aft -z, forward +z, forward -z (positive folds toward the belly)")
+    ap.add_argument("--gamma", type=float, default=1.4,
+                    help="ratio of specific heats. ~1.15-1.2 stands in for the dissociating shock layer above "
+                         "Mach ~8 (shock stand-off and pressures much closer to real air; temperatures not)")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--out", default="results/reentry")
     a = ap.parse_args(argv)
@@ -64,7 +67,7 @@ def main(argv=None):
         n = np.prod([len(f) - 1 for f in faces])
         print(f"{n/1e6:.2f} M cells, ~{n * 140 / 2**30:.1f} GB GPU memory")
         return None
-    s = Solver(None, None, None, fs, faces=faces, sdf=sdf, cfl=0.6)
+    s = Solver(None, None, None, fs, faces=faces, sdf=sdf, cfl=0.6, gamma=a.gamma)
     REF = dict(S_ref=np.pi * R * R, L_ref=L, x_ref=(0.45 * L, 0.0, 0.0))     # CN = CY > 0 toward the lee; pitch = Cn (nose up +)
     hist = []
 
@@ -88,7 +91,7 @@ def main(argv=None):
     write_vtk_surface(f"{a.out}/surface_cp.vtk", xyz, tris, cp_s)
     from rocketcfd import restart
     restart.save(s, f"{a.out}/restart.npz")
-    res = dict(condition=dict(alt=a.alt, mach=a.mach, aoa=a.aoa, V=V, q=q, p=p, rho=rho, T=T, flaps=list(a.flaps)),
+    res = dict(condition=dict(alt=a.alt, mach=a.mach, aoa=a.aoa, V=V, q=q, p=p, rho=rho, T=T, flaps=list(a.flaps), gamma=a.gamma),
                pitch_plane="x-y: CN = CY (toward the lee, +y), pitching moment = Cn (nose up +)",
                grid=dict(h=a.h, cells=int(np.prod(s.n)), steps=s.step_count, wall_s=time.time() - t0, solver="implicit"),
                coefficients={k: float(ld[k]) for k in ("CX", "CY", "CZ", "Cl", "Cm", "Cn", "CD", "CL")},
