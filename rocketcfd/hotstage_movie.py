@@ -218,6 +218,22 @@ def _static_meshes(S, PB, cache=None, h=0.12):
     return out
 
 
+def _skin(mesh, ship=False, R=4.5):
+    """Per-vertex colours for the stack: brushed stainless with faint weld rings every 1.8 m; on the
+    ship the heat shield (the belly half, -y) and the flaps in black tiles."""
+    P = np.asarray(mesh.points)
+    x = P[:, 0]
+    weld = np.exp(-((np.mod(x, 1.8) - 0.9) / 0.04) ** 2)            # a thin darker ring per course
+    sheen = 0.03 * np.sin(np.arctan2(P[:, 2], P[:, 1]) * 9.0)
+    base = 0.74 + sheen - 0.07 * weld
+    rgb = np.stack([base * 0.98, base * 0.97, base * 0.95], -1)
+    if ship:
+        r = np.hypot(P[:, 1], P[:, 2])
+        tiles = (P[:, 1] < -0.15) | (r > R + 0.25)                    # belly half and the flaps
+        rgb[tiles] = np.array([0.12, 0.12, 0.13]) + 0.02 * np.sin(x[tiles] * 20)[:, None]
+    return (np.clip(rgb, 0, 1) * 255).astype(np.uint8)
+
+
 def _plate_rims(S, PB):
     """The protection plates' edges as thin white tubes on the dome (they read as separate plates)."""
     from .vehicles.starship import dome_plate_outlines
@@ -277,6 +293,8 @@ def render_hotstage(folder, out, quantity="temperature", camera="cutaway", width
         parts.append((name, sl, pd))
     rims = _plate_rims(S, PB) if ring == "v3" else []
     statics = _static_meshes(S, PB, cache=os.path.join(folder, "snapshots", "stack_meshes.npz"))
+    for i_, m_ in enumerate(statics):
+        m_.point_data["rgb"] = _skin(m_, ship=(i_ == 1), R=S.radius)
     cut = camera == "cutaway"
     ghosts = []
     if cut and not ghost:
@@ -339,7 +357,7 @@ def render_hotstage(folder, out, quantity="temperature", camera="cutaway", width
             pos = focus + np.array([3.5, 24 * np.sin(a), 24 * np.cos(a) * 0.55 + 6])
         elif stack:
             # a slow drift round the stack, far enough to see both stages
-            a = np.radians(-70 + 40 * sfrac)
+            a = np.radians(70 - 40 * sfrac)            # from the lee side: the ship's steel faces us
             pos = focus + np.array([8.0, 62 * np.sin(a), 62 * np.cos(a) * 0.45 + 16])
         elif cut:
             pos = focus + np.array([9.0, -25.0, 9.0])
@@ -430,7 +448,11 @@ def render_hotstage(folder, out, quantity="temperature", camera="cutaway", width
         for r_ in rims:
             pl.add_mesh(r_, color="#f2f2f2", smooth_shading=True, render=False)
         for s_ in statics:
-            pl.add_mesh(s_, color="#8e949c", specular=0.4, specular_power=30, smooth_shading=True, render=False)
+            if "rgb" in s_.point_data:
+                pl.add_mesh(s_, scalars="rgb", rgb=True, specular=0.4, specular_power=30, smooth_shading=True,
+                            render=False)
+            else:
+                pl.add_mesh(s_, color="#8e949c", specular=0.4, specular_power=30, smooth_shading=True, render=False)
         for g_ in ghosts:
             pl.add_mesh(g_, color="#c8ced6", opacity=0.13, smooth_shading=True, render=False)
         if volume:
