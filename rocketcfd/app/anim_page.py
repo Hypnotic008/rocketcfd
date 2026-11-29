@@ -11,6 +11,7 @@ from PySide6 import QtCore, QtWidgets
 from .common import ROOT, RESULTS, hint, mpl_canvas, new_process, open_path, python_exe, result_folders, style_axes
 
 MOVIES = [
+    ("The air around the booster: clean film, streaks only (needs 3-D snapshots)", "-m rocketcfd.windfilm", []),
     ("Flow over the booster and through the fins (3-D model + tracer streaks, needs 3-D snapshots)", "-m rocketcfd.cinematic", ["--mode", "flow"]),
     ("Flow surfaces + oil-flow lines on the hull, no streaks (needs 3-D snapshots)", "-m rocketcfd.cinematic", ["--mode", "flow", "--no-streaks", "--oil-flow"]),
     ("Flow through the grid fins, close-up (needs 3-D snapshots)", "-m rocketcfd.cinematic", ["--mode", "flow", "--camera", "fins"]),

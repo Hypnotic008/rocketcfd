@@ -589,6 +589,15 @@ vorticity, total-pressure ratio, speed (computed on demand from the saved flow).
 
 ## Cinematic renders
 
+**The air around the booster** (`python -m rocketcfd.windfilm results/<run>`) is the clean film: a
+steel booster on a dark background and nothing but the air.
+- Thousands of thin streamlines start on the faces the air comes in through. They are drawn as
+  dashes running along the lines, so the air is seen moving in, bending round the engine end and
+  streaming along the hull and through the grid fins.
+- Undisturbed air is faint; the lines brighten where the booster turns or slows the air.
+- The air on the camera's side fades out, so it shows the flow around the body instead of veiling it.
+- `--vortices` adds the vortex surfaces. Needs 3-D snapshots (`--snapshots N --snap-volume 1`).
+
 ```bash
 python -m rocketcfd.cinematic results/glide_patch --mode still                 # 1920x1080 PNG
 python -m rocketcfd.cinematic results/glide_patch --mode orbit --style lava    # MP4 camera orbit
