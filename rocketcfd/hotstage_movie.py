@@ -320,13 +320,21 @@ def render_hotstage(folder, out, quantity="temperature", camera="cutaway", width
     xc = 0.5 * (PB.tank_top_x + S.x_ship_aft + 1.0)
     focus = np.array([xc, 0.0, 0.0])
     box = (PB.tank_top_x - 1.5, S.x_ship_aft + S.skirt_height + 1.0, -6.5, 6.5, -6.5, 6.5)
-    W3 = int(width * 2 / 3)
+    stack = camera == "stack"                   # the whole stack, full width, no side panels
+    if stack:
+        panels = "none"
+        box = (PB.tank_top_x - 9.0, S.x_ship_aft + S.skirt_height + 12.0, -11.0, 11.0, -11.0, 11.0)
+    W3 = width if panels == "none" else int(width * 2 / 3)
     WP = width - W3
 
     def cam(sfrac):
         if camera == "orbit":
             a = np.radians(-100 + 200 * sfrac)
             pos = focus + np.array([3.5, 24 * np.sin(a), 24 * np.cos(a) * 0.55 + 6])
+        elif stack:
+            # a slow drift round the stack, far enough to see both stages
+            a = np.radians(-70 + 40 * sfrac)
+            pos = focus + np.array([8.0, 62 * np.sin(a), 62 * np.cos(a) * 0.45 + 16])
         elif cut:
             pos = focus + np.array([9.0, -25.0, 9.0])
         else:
@@ -424,7 +432,7 @@ def render_hotstage(folder, out, quantity="temperature", camera="cutaway", width
             levs = levs_a if not fr else [((ax_), {k: blend(fa[k], fb[k], fr) for k in fa})
                                           for (ax_, fa), (_, fb) in zip(levs_a, field.levels(B))]
             if levs:
-                hv = 0.07 if plume in ("lava", "glow") else 0.09
+                hv = 0.16 if stack else (0.07 if plume in ("lava", "glow") else 0.09)
                 dims = [int((box[2 * d + 1] - box[2 * d]) / hv) + 1 for d in range(3)]
                 if cut:
                     dims[1] = int((box[3] - 0.0) / hv) + 1
@@ -488,47 +496,53 @@ def render_hotstage(folder, out, quantity="temperature", camera="cutaway", width
                   f"{'' if volume else ' (no volume)'}{'' if ghost else ' (no ghost)'}")
 
         # ---- right column: the plane through the axis
-        xs, zs, Ti, Pi, Si, Ri, Yi = _plane(mesh, A, th, xs_r, zs_r, plane=plane)
         dpi = 100
-        fig = plt.figure(figsize=(WP / dpi, height / dpi), dpi=dpi, facecolor=C_BG)
-        rows_ = [(Ti, "inferno", "Gas temperature [K]", matplotlib.colors.Normalize(300, 3800)),
-                 (Pi / 1e3, "viridis", "Pressure [kPa]", matplotlib.colors.LogNorm(0.1, 2000))]
-        if panels == "schlieren":
-            rows_ = [(_schlieren(Ri, Si, xs[1] - xs[0]), "bone", "Schlieren",
-                      matplotlib.colors.Normalize(0, 1)), rows_[0]]
-        for row, (arr, cm, lab, norm) in enumerate(rows_):
-            ax = fig.add_axes([0.13, 0.55 - 0.47 * row + 0.03, 0.70, 0.38])
-            a2 = np.where(Si, np.nan, arr)
-            im = ax.imshow(a2.T, origin="lower", extent=[xs[0], xs[-1], zs[0], zs[-1]], cmap=cm, norm=norm,
-                           interpolation="bilinear", aspect="equal")
-            if np.isfinite(Yi).any():
-                # the exhaust / air interface (90 % exhaust), as in NASA LAVA's plume figures
-                try:
-                    ax.contour(xs, zs, np.where(Si, np.nan, np.nan_to_num(Yi, nan=0.0)).T, levels=[0.9],
-                               colors=["#ffffff" if cm in ("viridis", "bone") else "#101010"], linewidths=0.8)
-                except Exception:                                 # noqa: BLE001
-                    pass
-            ax.imshow(np.where(Si, 1.0, np.nan).T, origin="lower", extent=[xs[0], xs[-1], zs[0], zs[-1]],
-                      cmap=matplotlib.colors.ListedColormap(["#6b5a48" if cm == "bone" else "#9aa0a8"]), aspect="equal")
-            ax.set_facecolor(C_BG)
-            for s_ in ax.spines.values():
-                s_.set_color("#30343a")
-            ax.tick_params(colors="#9c9c9c", labelsize=8)
-            ax.set_xlabel("x [m]", color="#9c9c9c", fontsize=8)
-            ax.set_ylabel(("y" if plane == "xy" else "z") + " [m]", color="#9c9c9c", fontsize=8)
-            ax.set_title(lab + (" — plane through a sea-level engine and an RVac" if plane == "xy" else " — x-z plane"),
-                         color="#efefef", fontsize=8.5, loc="left")
-            cax = fig.add_axes([0.86, 0.55 - 0.47 * row + 0.03, 0.03, 0.38])
-            cb = fig.colorbar(im, cax=cax)
-            cb.ax.tick_params(colors="#9c9c9c", labelsize=7)
-            cb.outline.set_edgecolor("#30343a")
-        fig.canvas.draw()
-        img2 = np.asarray(fig.canvas.buffer_rgba())[:, :, :3]
-        plt.close(fig)
+        if panels == "none":
+            frame = np.zeros((height, width, 3), np.uint8)
+            frame[:, :] = img3[:height, :width, :3]
+            img2 = None
+        if panels != "none":
+            xs, zs, Ti, Pi, Si, Ri, Yi = _plane(mesh, A, th, xs_r, zs_r, plane=plane)
+            dpi = 100
+            fig = plt.figure(figsize=(WP / dpi, height / dpi), dpi=dpi, facecolor=C_BG)
+            rows_ = [(Ti, "inferno", "Gas temperature [K]", matplotlib.colors.Normalize(300, 3800)),
+                     (Pi / 1e3, "viridis", "Pressure [kPa]", matplotlib.colors.LogNorm(0.1, 2000))]
+            if panels == "schlieren":
+                rows_ = [(_schlieren(Ri, Si, xs[1] - xs[0]), "bone", "Schlieren",
+                          matplotlib.colors.Normalize(0, 1)), rows_[0]]
+            for row, (arr, cm, lab, norm) in enumerate(rows_):
+                ax = fig.add_axes([0.13, 0.55 - 0.47 * row + 0.03, 0.70, 0.38])
+                a2 = np.where(Si, np.nan, arr)
+                im = ax.imshow(a2.T, origin="lower", extent=[xs[0], xs[-1], zs[0], zs[-1]], cmap=cm, norm=norm,
+                               interpolation="bilinear", aspect="equal")
+                if np.isfinite(Yi).any():
+                    # the exhaust / air interface (90 % exhaust), as in NASA LAVA's plume figures
+                    try:
+                        ax.contour(xs, zs, np.where(Si, np.nan, np.nan_to_num(Yi, nan=0.0)).T, levels=[0.9],
+                                   colors=["#ffffff" if cm in ("viridis", "bone") else "#101010"], linewidths=0.8)
+                    except Exception:                                 # noqa: BLE001
+                        pass
+                ax.imshow(np.where(Si, 1.0, np.nan).T, origin="lower", extent=[xs[0], xs[-1], zs[0], zs[-1]],
+                          cmap=matplotlib.colors.ListedColormap(["#6b5a48" if cm == "bone" else "#9aa0a8"]), aspect="equal")
+                ax.set_facecolor(C_BG)
+                for s_ in ax.spines.values():
+                    s_.set_color("#30343a")
+                ax.tick_params(colors="#9c9c9c", labelsize=8)
+                ax.set_xlabel("x [m]", color="#9c9c9c", fontsize=8)
+                ax.set_ylabel(("y" if plane == "xy" else "z") + " [m]", color="#9c9c9c", fontsize=8)
+                ax.set_title(lab + (" — plane through a sea-level engine and an RVac" if plane == "xy" else " — x-z plane"),
+                             color="#efefef", fontsize=8.5, loc="left")
+                cax = fig.add_axes([0.86, 0.55 - 0.47 * row + 0.03, 0.03, 0.38])
+                cb = fig.colorbar(im, cax=cax)
+                cb.ax.tick_params(colors="#9c9c9c", labelsize=7)
+                cb.outline.set_edgecolor("#30343a")
+            fig.canvas.draw()
+            img2 = np.asarray(fig.canvas.buffer_rgba())[:, :, :3]
+            plt.close(fig)
 
-        frame = np.zeros((height, width, 3), np.uint8)
-        frame[:, :W3] = img3[:height, :W3, :3]
-        frame[:img2.shape[0], W3:W3 + img2.shape[1]] = img2[:height, :WP]
+            frame = np.zeros((height, width, 3), np.uint8)
+            frame[:, :W3] = img3[:height, :W3, :3]
+            frame[:img2.shape[0], W3:W3 + img2.shape[1]] = img2[:height, :WP]
         # overlays on the 3-D view (matplotlib text on the composited frame)
         thr = min(1.0, t / max(t_ign, 1e-9))
         thr_v = thr if t_vac is None else float(np.clip((t - float(t_vac)) / max(t_ign, 1e-9), 0.0, 1.0))
@@ -583,7 +597,7 @@ def render_hotstage(folder, out, quantity="temperature", camera="cutaway", width
                 else:
                     axh.set_xticklabels([])
         # colour bar for the surfaces
-        cax = fig.add_axes([0.62, 0.11, 0.012, 0.3])
+        cax = fig.add_axes([0.93 if panels == "none" else 0.62, 0.11, 0.012, 0.3])
         nm_ = matplotlib.colors.LogNorm(*clim) if log else matplotlib.colors.Normalize(*clim)
         cb = fig.colorbar(matplotlib.cm.ScalarMappable(norm=nm_, cmap=cmap), cax=cax)
         cb.ax.tick_params(colors="#c8c8c8", labelsize=8)

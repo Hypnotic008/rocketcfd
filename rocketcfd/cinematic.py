@@ -383,7 +383,7 @@ def main(argv=None):
                     help="schlieren: zoom to this axial window [m] (x from the engine end)")
     ap.add_argument("--ylim", type=float, nargs=2, default=None, metavar=("Y0", "Y1"),
                     help="schlieren: zoom to this cross window [m] (recorded out to +/-15 m)")
-    ap.add_argument("--camera", choices=["three-quarter", "fins", "flyby", "cutaway", "outside", "orbit"], default=None,
+    ap.add_argument("--camera", choices=["three-quarter", "fins", "flyby", "cutaway", "outside", "orbit", "stack"], default=None,
                     help="flow: framing (three-quarter (default), fins, flyby: wide, then a push in along the hull "
                          "to the fins); hotstage: cutaway (default), outside, orbit")
     ap.add_argument("--quantity", choices=["temperature", "pressure"], default="temperature",
