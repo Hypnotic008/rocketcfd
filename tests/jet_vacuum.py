@@ -17,7 +17,7 @@ import numpy as np
 import torch
 
 
-def setup(h=0.15, caps=False, wall=True):
+def setup(h=0.15, caps=False, wall=True, cfl=0.5):
     from rocketcfd import Solver, atmosphere
     T, p, rho, a = atmosphere(65000.0)
     fs = dict(rho=rho, u=0.0, v=0.0, w=0.0, p=p)
@@ -32,7 +32,7 @@ def setup(h=0.15, caps=False, wall=True):
     Te, Ve, pe, Rx = 1891.0, 3306.0, 130e3, 8.314 / 0.0226
     jet = dict(center=(0.0, 0.0, 0.0), direction=(1.0, 0.0, 0.0), radius=R, mach=Ve / np.sqrt(1.4 * Rx * Te),
                p=pe, T=Te, R=Rx, lip=True, area=np.pi * R * R)
-    s = Solver((-0.45, -3.6, -3.6), (4.95, 3.6, 3.6), h, fs, sdf=body, verbose=False, cfl=0.5, jets=[jet])
+    s = Solver((-0.45, -3.6, -3.6), (4.95, 3.6, 3.6), h, fs, sdf=body, verbose=False, cfl=cfl, jets=[jet])
     h0j = 3.5 * Rx * Te + 0.5 * Ve ** 2
     if caps:
         s.set_state_caps(T_max=15000.0, V_max=6000.0, H_max=1.3 * h0j)
@@ -48,14 +48,14 @@ def state(s, h0j):
     return r, p, (3.5 * p / r.clamp_min(1e-30) + 0.5 * V2) / h0j, fl
 
 
-def main(verbose=True):
-    s, h0j = setup()
+def main(verbose=True, cfl=0.5):
+    s, h0j = setup(cfl=cfl)
     neg = 0
     for _ in range(40):
         s.run(1, chunk=1, first_order_steps=50, steady=False)
         r, p, _, fl = state(s, h0j)
         neg = max(neg, int((fl & ((r <= 0) | (p <= 0))).sum()))
-    s, h0j = setup(caps=True)
+    s, h0j = setup(caps=True, cfl=cfl)
     dt_jet = float(s.cfl / s._jet_rate)
     dts = []
     while s.t < 4.5e-3:
@@ -74,6 +74,6 @@ def main(verbose=True):
 
 
 if __name__ == "__main__":
-    ok = main()[0]
+    ok = main(cfl=float(sys.argv[1]) if len(sys.argv) > 1 else 0.5)[0]
     print("PASS" if ok else "FAIL")
     sys.exit(0 if ok else 1)

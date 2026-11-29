@@ -30,7 +30,10 @@ guessed aero coefficients in CatchSim (`quatsim/aero.py`).
 | Cinematic renders and movies (vortex surfaces coloured by Mach, schlieren, LAVA-style) (`python -m rocketcfd.cinematic`) | done |
 | Engine plumes (nozzle-exit inflow), landing burns (`--engines`), hot staging (`cases/hot_staging.py`) | done, underexpanded-jet check |
 | Probes (time histories, spectra), restarts across grids / physics | done |
-| Starship entry from orbit: rarefied-to-continuum panel aero, heating, tile temperatures, 3-DOF (`python -m rocketcfd.reentry`) | done, engineering level |
+| Starship entry from orbit: rarefied-to-continuum panel aero, heating, tile temperatures, 3-D trajectory with bank reversals, flap pitch control (`python -m rocketcfd.reentry`) | done, engineering level |
+| Two-species gas (air + Raptor exhaust) for hot staging | done, interface and shock-tube checks |
+| Hot-staging separation, quasi-steady frozen-gap ladder (`cases/hot_staging_separation.py`) | done, needs GPU runs |
+| Films: LAVA-style plume, exhaust paths, air + exhaust, whole stack, side by side; the clean booster air film | done, smoke-tested |
 
 ### What changed in the latest round (Nov 29: two-species hot staging, films, re-entry from orbit)
 
