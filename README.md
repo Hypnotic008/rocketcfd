@@ -1057,8 +1057,10 @@ python -m rocketcfd.reentry --cfd-table results/reentry_table/reentry_aero.csv -
 
 1. **Aero table from the CFD.** Done (above). Still to do: flap sweeps, and runs on the GPU to
    fill it.
-2. **Effective-γ CFD.** Done (`--gamma`). Still to do: check it against a real-gas reference
-   (shock stand-off on a sphere at Mach 15-20).
+2. **Effective-γ CFD.** Done (`--gamma`). The ratio of shock stand-offs at γ 1.2 and 1.4 on a
+   Mach 15 cylinder is 0.524, against 0.557 from density-ratio scaling (`tests/effective_gamma.py`).
+   Below γ 1.35 the case uses explicit local time stepping, because the implicit solver diverges
+   there. Still to do: compare against a real-gas reference.
 3. **6-DOF and control.** Bank reversals and range targeting are done. Still to do: pitch
    dynamics with the flap authority, Earth's rotation, and a target point instead of a range.
 4. **Tile heating by area.** Combine the windward heating map with the flap hinge and leeward

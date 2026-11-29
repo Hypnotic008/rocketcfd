@@ -81,8 +81,14 @@ def main(argv=None):
         return False
 
     t0 = time.time()
-    s.run(a.iters, chunk=50, first_order_steps=300, report=report, steady=True, implicit=True,
-          cfl_max=a.cfl_max, cfl_ramp=500)
+    if a.gamma < 1.35:
+        # low gamma (a thin, dense shock layer): the implicit solver diverges at high Mach
+        # (tests/effective_gamma.py), explicit local time stepping converges; ~5x the iterations
+        print("gamma < 1.35: explicit local time stepping")
+        s.run(5 * a.iters, chunk=250, first_order_steps=300, report=report, steady=True, local_dt=True)
+    else:
+        s.run(a.iters, chunk=50, first_order_steps=300, report=report, steady=True, implicit=True,
+              cfl_max=a.cfl_max, cfl_ramp=500)
     ld = s.loads(**REF)
     f = s.fields()
     write_vtk(f, f"{a.out}/flow.vtk")

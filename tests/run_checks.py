@@ -110,6 +110,13 @@ def check_two_species():
                 f"{100 * dp:.2f} %, exhaust-into-air shock {e3:.1f} cells from the exact solution")
 
 
+def check_effective_gamma():
+    import effective_gamma as eg
+    ok, ratio, want = eg.main(verbose=False)
+    return ok, (f"effective gamma, Mach 15 cylinder: shock stand-off gamma 1.2 / gamma 1.4 = {ratio:.3f} vs "
+                f"density-ratio scaling {want:.3f}")
+
+
 def check_reentry():
     import reentry_model as rm
     ok, (e1, e2, e3, hk, Tk) = rm.main(verbose=False)
@@ -160,7 +167,7 @@ def check_split_residual():
     return worst < 1e-4, f"split face/divergence residual vs fused kernel: worst relative difference {worst:.1e} (<1e-4)"
 
 
-CHECKS = dict(backends=check_backends, split_residual=check_split_residual, vortex=check_vortex, weno=check_weno, adapt=check_adapt, hotstage=check_hotstage, share_stage=check_share_stage, impingement=check_impingement, tracer=check_tracer, reentry=check_reentry, two_species=check_two_species, state_caps=check_state_caps, jet_vacuum=check_jet_vacuum,
+CHECKS = dict(backends=check_backends, split_residual=check_split_residual, vortex=check_vortex, weno=check_weno, adapt=check_adapt, hotstage=check_hotstage, share_stage=check_share_stage, impingement=check_impingement, tracer=check_tracer, reentry=check_reentry, two_species=check_two_species, effective_gamma=check_effective_gamma, state_caps=check_state_caps, jet_vacuum=check_jet_vacuum,
               shocks=check_shocks, low_mach=check_low_mach,
               patch_blasius=check_patch_blasius, patch_sphere=check_patch_sphere, carbuncle=check_carbuncle,
               patch_turbulent=check_patch_turbulent)

@@ -1,10 +1,11 @@
-"""WORK IN PROGRESS (not in run_checks: gamma 1.2 at Mach 15 diverges in the implicit solver).
-
-Effective gamma (Solver(gamma=...), cases/starship_reentry.py --gamma) for a dissociating shock
+"""Effective gamma (Solver(gamma=...), cases/starship_reentry.py --gamma) for a dissociating shock
 layer: the bow-shock stand-off scales with the density ratio across the shock,
 eps = ((g - 1) M^2 + 2) / ((g + 1) M^2) (Lobb; Hayes & Probstein), so at Mach 15 a gamma-1.2 gas
 stands its shock off a cylinder ~0.55x as far as gamma 1.4. Equilibrium air at Mach 15-25 has
 eps ~0.06-0.08, which gamma ~1.12-1.17 reproduces (gamma 1.4: 0.17).
+
+Explicit local time stepping: the implicit solver diverges for gamma 1.2 at Mach 15
+(cases/starship_reentry.py switches to explicit below gamma 1.35).
 
   python tests/effective_gamma.py
 """
