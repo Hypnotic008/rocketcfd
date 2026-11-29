@@ -176,8 +176,18 @@ def build(pl, flow, surf, style, q_level=None, plane_y=None, mach_range=None, cp
             # glowing exhaust: transparent below T_lo, brighter and more opaque toward T_hi
             pl.add_volume(img, scalars="T", cmap="inferno", clim=[T_lo, T_hi],
                           opacity=[0.0, 0.03, 0.08, 0.16, 0.28, 0.45, 0.65], show_scalar_bar=False)
-            # two nested hot-gas surfaces: a translucent outer flame and a bright core
+            # two nested surfaces: a translucent outer one and a bright hot core. With an exhaust
+            # fraction ("plumef": the tracer, or an estimate from the total enthalpy) the outer one
+            # is the plume's edge (15 % exhaust), however thin and cold the expanding gas gets; a
+            # temperature level stopped short of it (expanding exhaust cools to a few hundred K)
+            has_f = all("plumef" in g_.point_data for g_ in fd.grids)
             for frac, op in ((0.2, 0.3), (0.65, 0.85)):
+                if frac < 0.5 and has_f:
+                    hot = fd.contour(0.15, "plumef")
+                    if hot.n_points:
+                        pl.add_mesh(hot, color="#b03a8c", opacity=0.28, smooth_shading=True, ambient=0.45,
+                                    specular=0.2)
+                    continue
                 hot = fd.contour(T_lo + frac * (T_hi - T_lo), "T")
                 if hot.n_points:
                     if "T" not in hot.point_data:
@@ -298,18 +308,39 @@ def render_evolve(folder, out, style="lava", width=1920, height=1080, fps=30, q=
         raise SystemExit("no snapshots found")
     rho_inf = float(mesh.get("rho_inf", np.nan))
 
-    def thin_gas_T(g_):
+    hs_th = None
+    for fn in ("snapshots/hotstage_mesh.npz", "hotstage_peaks.npz"):
+        if os.path.exists(os.path.join(folder, fn)):
+            with np.load(os.path.join(folder, fn)) as d_:
+                if "h0_jet" in d_.files:
+                    hs_th = (float(d_["h0_inf"]), float(d_["h0_jet"]))
+            break
+
+    def thin_gas_T(g_, snap_=None):
         """Temperature with gas far thinner than the plume (rho < 30 rho_inf: the near vacuum round a
-        plume at staging altitude, where p / rho is meaningless) counted as ambient."""
+        plume at staging altitude, where p / rho is meaningless) counted as ambient; and the exhaust
+        fraction "plumef" (the tracer, or estimated from the total enthalpy where the gas is at
+        least twice as dense as the ambient) for the plume's edge."""
         if not np.isfinite(rho_inf) or style != "plume":
             return g_
         rho_ = np.asarray(g_.point_data["rho"], float)
-        T_ = np.asarray(g_.point_data["p"], float) / (np.maximum(rho_, 1e-30) * derived.R_AIR)
+        pp_ = np.asarray(g_.point_data["p"], float)
+        T_ = pp_ / (np.maximum(rho_, 1e-30) * derived.R_AIR)
         T_a = float(mesh["p_inf"]) / (rho_inf * derived.R_AIR)
         g_.point_data["T"] = np.where(rho_ < 30.0 * rho_inf, T_a, T_).astype(np.float32)
+        f_ = None
+        if snap_ is not None and "vol_Y" in snap_:
+            f_ = np.ascontiguousarray(np.asarray(snap_["vol_Y"], np.float32).transpose(2, 1, 0)).reshape(-1)
+        elif hs_th is not None:
+            V2 = sum(np.asarray(g_.point_data[c], float) ** 2 for c in ("u", "v", "w"))
+            h0 = 3.5 * pp_ / np.maximum(rho_, 1e-30) + 0.5 * V2
+            f_ = np.clip((h0 - hs_th[0]) / (hs_th[1] - hs_th[0]), 0.0, 1.0)
+        if f_ is not None:
+            g_.point_data["plumef"] = np.where(rho_ < 2.0 * rho_inf, 0.0, f_).astype(np.float32)
         return g_
 
-    last = thin_gas_T(_snap_grid(mesh, np.load(files[-1])))
+    _last = np.load(files[-1])
+    last = thin_gas_T(_snap_grid(mesh, _last), _last)
     derived.add_to_grid(last, ["Q"])
     ql = q if q is not None else auto_q(last)               # one level for the whole movie
     mrange = [0.0, float(np.nanpercentile(np.asarray(last.point_data["mach"]), 99.5))]
@@ -325,7 +356,7 @@ def render_evolve(folder, out, style="lava", width=1920, height=1080, fps=30, q=
     pl.open_movie(out, framerate=fps, quality=8)
     for i, fpath in enumerate(files):
         snap = np.load(fpath)
-        g = thin_gas_T(_snap_grid(mesh, snap))
+        g = thin_gas_T(_snap_grid(mesh, snap), snap)
         surf = _surface_from_mesh(mesh, snap["cp"].astype(np.float32) if "cp" in snap else None)
         pl.clear_actors()
         build(pl, g, surf, style, q_level=ql, mach_range=mrange, t_range=trange)
