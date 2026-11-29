@@ -925,6 +925,9 @@ The film (`--mode hotstage`):
   `--plume lava` is NASA LAVA's look: the exhaust mass fraction from purple to yellow (smooth:
   it mixes instead of jumping like temperature), with the 90 % exhaust/air surface drawn
   translucent. The plane panels carry the 90 % interface as a contour line in every mode.
+- **Side by side.** `--compare <other run> --labels "A" "B"` renders a second run with the same
+  options next to the first: single gas against two-species, straight against canted engines,
+  two gaps.
 - **Options.** `--no-ghost` leaves the cutaway's near half out entirely. `--diagnose` prints
   what the first frame draws.
 

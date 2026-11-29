@@ -602,3 +602,50 @@ def render_hotstage(folder, out, quantity="temperature", camera="cutaway", width
         writer.close()
     pl.close()
     return out
+
+
+def render_compare(folders, out, labels=None, title=None, still_frame=None, fps=30, **kw):
+    """Two hot-staging runs side by side (e.g. single gas vs two-species, straight vs canted
+    engines): each run's film rendered at half width with the same options, then composited with
+    a title band and a label under each. kw: render_hotstage options (quantity, camera, plume, ...)."""
+    import tempfile
+    import imageio.v2 as imageio
+    from PIL import Image, ImageDraw, ImageFont
+    assert len(folders) == 2
+    labels = labels or [os.path.basename(os.path.normpath(f)) for f in folders]
+    tmp = tempfile.mkdtemp(prefix="hscmp_")
+    ext = "png" if still_frame is not None else "mp4"
+    parts = []
+    for k, f in enumerate(folders):
+        p = os.path.join(tmp, f"run{k}.{ext}")
+        render_hotstage(f, p, width=1920, height=1080, fps=fps, still_frame=still_frame, histories=False, **kw)
+        parts.append(p)
+    try:
+        font = ImageFont.truetype("DejaVuSans-Bold.ttf", 30)
+        font2 = ImageFont.truetype("DejaVuSans.ttf", 24)
+    except Exception:                                      # noqa: BLE001
+        font = font2 = ImageFont.load_default()
+
+    def compose(a, b):
+        W, H = 1920, 1080
+        canvas = Image.new("RGB", (W, H), (7, 8, 11))
+        for i, fr in enumerate((a, b)):
+            im = Image.fromarray(fr).resize((W // 2, (W // 2) * fr.shape[0] // fr.shape[1]), Image.LANCZOS)
+            canvas.paste(im, (i * W // 2, (H - im.height) // 2))
+        d = ImageDraw.Draw(canvas)
+        d.text((24, 40), title or "Hot staging: two runs side by side", font=font, fill=(239, 239, 239))
+        for i, lab in enumerate(labels):
+            d.text((i * W // 2 + 24, H - 150), lab, font=font2, fill=(200, 200, 200))
+        d.line([(W // 2, 120), (W // 2, H - 120)], fill=(60, 64, 70), width=2)
+        return np.asarray(canvas)
+
+    if still_frame is not None:
+        imageio.imwrite(out, compose(imageio.imread(parts[0])[:, :, :3], imageio.imread(parts[1])[:, :, :3]))
+        return out
+    ra, rb = imageio.get_reader(parts[0]), imageio.get_reader(parts[1])
+    w = imageio.get_writer(out, fps=fps, codec="libx264", quality=None, bitrate=None, macro_block_size=8,
+                           ffmpeg_params=["-crf", "19", "-preset", "medium", "-pix_fmt", "yuv420p"])
+    for fa, fb in zip(ra, rb):
+        w.append_data(compose(fa[:, :, :3], fb[:, :, :3]))
+    w.close()
+    return out

@@ -394,6 +394,9 @@ def main(argv=None):
                          "default), gas temperature (hottest where the gas stopped: dome, aft cavity) or glow "
                          "(the exhaust glowing by temperature, with bloom: the film look) or lava (exhaust mass fraction "
                          "purple to yellow with the 90 %% exhaust surface, as NASA LAVA shows plumes)")
+    ap.add_argument("--compare", default=None,
+                    help="hotstage: a second run's folder, rendered side by side with the first (same options)")
+    ap.add_argument("--labels", nargs=2, default=None, help="hotstage --compare: a label under each run")
     ap.add_argument("--no-ghost", action="store_true",
                     help="hotstage cutaway: leave the near half out instead of drawing it see-through")
     ap.add_argument("--diagnose", action="store_true",
@@ -436,6 +439,15 @@ def main(argv=None):
         a.camera = "cutaway" if a.mode == "hotstage" else "three-quarter"
     if a.plane is None:
         a.plane = "xy" if a.mode == "hotstage" else "xz"
+    if a.mode == "hotstage" and a.compare:
+        from .hotstage_movie import render_compare
+        ext = "png" if a.still_frame is not None else "mp4"
+        out = a.out or os.path.join(a.folder, f"hotstage_compare.{ext}")
+        render_compare([a.folder, a.compare], out, labels=a.labels, title=a.title, still_frame=a.still_frame,
+                       fps=a.fps, quantity=a.quantity, camera=a.camera, tween=max(a.tween, 1), plane=a.plane or "xy",
+                       panels=a.panels, ghost=not a.no_ghost, plume=a.plume, volume=not a.no_volume)
+        print(f"wrote {out}")
+        return
     if a.mode == "hotstage":
         from .hotstage_movie import render_hotstage
         ext = "png" if a.still_frame is not None else "mp4"
