@@ -947,6 +947,9 @@ The film (`--mode hotstage`):
   flow at each instant, as dashes running along them and coloured by speed. They show where the
   gas goes: down onto the dome, turning, and out between the truss tubes (LAVA's flame-trench
   streamlines).
+- **Air and exhaust.** `--plume air` draws the freestream air as streaks coming down past the
+  ship, brighter where the stack or the venting plume turns or slows it, over the exhaust mass
+  fraction in LAVA's colours. With `--camera stack` it shows the plume pushing the air aside.
 - **Whole stack.** `--camera stack` shows both stages at full width with no side panels, drifting
   slowly round them. It works best with `--plume lava` or `--plume glow`.
 - **Side by side.** `--compare <other run> --labels "A" "B"` renders a second run with the same

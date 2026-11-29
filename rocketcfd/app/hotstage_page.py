@@ -58,6 +58,7 @@ class HotStagePage(QtWidgets.QWidget):
              ("LAVA-style film: orbit", ["--mode", "hotstage", "--tween", "3", "--plume", "lava", "--camera", "orbit"]),
              ("Exhaust paths film (streamlines)", ["--mode", "hotstage", "--tween", "3", "--plume", "streams"]),
              ("Whole stack film (LAVA style)", ["--mode", "hotstage", "--tween", "3", "--plume", "lava", "--camera", "stack"]),
+             ("Air and exhaust film (whole stack)", ["--mode", "hotstage", "--tween", "3", "--plume", "air", "--camera", "stack"]),
              ("Glowing plume film (cutaway)", ["--mode", "hotstage", "--tween", "3", "--plume", "glow"]),
              ("Glowing plume film (outside)", ["--mode", "hotstage", "--tween", "3", "--plume", "glow",
                                                "--camera", "outside"]),

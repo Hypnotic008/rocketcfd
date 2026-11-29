@@ -438,7 +438,7 @@ def render_hotstage(folder, out, quantity="temperature", camera="cutaway", width
             levs = levs_a if not fr else [((ax_), {k: blend(fa[k], fb[k], fr) for k in fa})
                                           for (ax_, fa), (_, fb) in zip(levs_a, field.levels(B))]
             if levs:
-                hv = 0.16 if stack else (0.07 if plume in ("lava", "glow") else 0.09)
+                hv = 0.16 if stack else (0.07 if plume in ("lava", "glow") else (0.12 if plume == "air" else 0.09))
                 dims = [int((box[2 * d + 1] - box[2 * d]) / hv) + 1 for d in range(3)]
                 if cut:
                     dims[1] = int((box[3] - 0.0) / hv) + 1
@@ -452,6 +452,53 @@ def render_hotstage(folder, out, quantity="temperature", camera="cutaway", width
                     img.point_data["V"] = np.clip(np.nan_to_num(Vg, nan=0.0), 0, 4000).astype(np.float32)
                     sc_, cm_, cl_ = "V", "Blues_r", [1500.0, 3800.0]
                     op_ = [0.0, 0.0, 0.02, 0.08, 0.18, 0.3]
+                elif plume == "air":
+                    # the air and the exhaust: freestream streamlines coming down past the ship
+                    # (ascent: the air flows toward -x), bending round the stack and pushed aside
+                    # by the plume where it leaves between the truss tubes, brighter where turned
+                    # or slowed; under them the exhaust mass fraction in LAVA's colours
+                    from scipy.ndimage import gaussian_filter
+                    fg = _FinestGrid(levs)
+                    P_ = np.asarray(img.points)
+                    Yg = gaussian_filter(np.clip(np.nan_to_num(fg("Y", P_), nan=0.0), 0, 1).reshape(dims[::-1]), 0.8).ravel()
+                    img.point_data["Y"] = Yg.astype(np.float32)
+                    img.point_data["V"] = np.stack([np.nan_to_num(fg(c, P_)) for c in "uvw"], -1).astype(np.float32)
+                    sc_, cm_, cl_ = "Y", "plasma", [0.02, 1.0]
+                    op_ = [0.0, 0.012, 0.03, 0.06, 0.1, 0.16]
+                    Vinf = float(np.linalg.norm([th.get("V_inf", 0.0)])) or 1400.0
+                    if not hasattr(render_hotstage, "_air") or render_hotstage._air[0] != box:
+                        rng = np.random.default_rng(9)
+                        n_ = 1100
+                        sd = np.empty((n_, 3))
+                        sd[:, 0] = box[1] - 0.05
+                        sd[:, 1] = rng.uniform(0.0 if cut else box[2], box[3], n_)
+                        sd[:, 2] = rng.uniform(box[4], box[5], n_)
+                        render_hotstage._air = (box, sd, rng.uniform(0, 1, n_))
+                    _, sd, ph0 = render_hotstage._air
+                    sl = img.streamlines_from_source(pv.PolyData(sd), vectors="V", integration_direction="forward",
+                                                     max_steps=3000, initial_step_length=0.5, step_unit="cl",
+                                                     terminal_speed=30.0, max_length=80.0)
+                    if sl.n_points:
+                        Vp = np.asarray(sl.point_data["V"])
+                        sp = np.linalg.norm(Vp, axis=1)
+                        vref = float(np.percentile(sp, 90)) or 1.0
+                        dirdev = np.linalg.norm(Vp / np.maximum(sp[:, None], 1e-9) - np.array([-1.0, 0, 0]), axis=1)
+                        dev = np.clip(1.6 * dirdev + 1.2 * np.clip(1 - sp / vref, 0, 1), 0, 1)
+                        s_ = np.asarray(sl.point_data["IntegrationTime"]) * vref
+                        lid = np.zeros(sl.n_points, int)
+                        arr = np.asarray(sl.lines)
+                        pos_, c_ = 0, 0
+                        while pos_ < len(arr):
+                            nn = arr[pos_]
+                            lid[arr[pos_ + 1:pos_ + 1 + nn]] = c_
+                            pos_ += nn + 1
+                            c_ += 1
+                        u_ = np.mod(s_ / 2.5 - 4.0 * t * 1e3 + ph0[lid % len(ph0)], 1.0)
+                        dash = 0.25 + 0.75 * np.clip(1.0 - np.abs(u_ - 0.5) * 3.0, 0, 1)
+                        col = np.array([0.6, 0.75, 1.0])[None] * (1 - dev[:, None]) + dev[:, None]
+                        alpha = dash * (0.16 + 0.8 * dev)
+                        sl.point_data["rgba"] = (np.clip(np.concatenate([col, alpha[:, None]], 1), 0, 1) * 255).astype(np.uint8)
+                        pl.add_mesh(sl, scalars="rgba", rgba=True, line_width=1.4, render=False)
                 elif plume == "lava":
                     # NASA LAVA's plume look: the exhaust mass fraction (smooth by nature: it
                     # mixes, it does not jump like temperature) from purple to yellow, softened,
@@ -623,6 +670,7 @@ def render_hotstage(folder, out, quantity="temperature", camera="cutaway", width
                                                          else "exhaust glow by gas temperature, 900-3700 K   " if plume == "glow"
                                                          else "exhaust mass fraction, purple to yellow; surface: 90 % exhaust   " if plume == "lava"
                                                          else "exhaust paths from the nozzle exits, coloured by speed (0-3.8 km/s)   " if plume == "streams"
+                                                         else "air streaks (bright where turned or slowed) over the exhaust fraction   " if plume == "air"
                                                          else "gas temperature (volume)   ") +
                               f"white rims: dome protection plates" + ("   (cutaway: near half see-through)" if cut else ""),
                  color="#8c8c8c", fontsize=9.5)
