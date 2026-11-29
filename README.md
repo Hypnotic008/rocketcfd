@@ -32,7 +32,7 @@ guessed aero coefficients in CatchSim (`quatsim/aero.py`).
 | Probes (time histories, spectra), restarts across grids / physics | done |
 | Starship entry from orbit: rarefied-to-continuum panel aero, heating, tile temperatures, 3-DOF (`python -m rocketcfd.reentry`) | done, engineering level |
 
-### What changed in the latest round (Nov 29: re-entry from orbit, app)
+### What changed in the latest round (Nov 29: two-species hot staging, films, re-entry from orbit)
 
 * **Starship entry from orbit** (`python -m rocketcfd.reentry`, see
   [Starship re-entry](#starship-re-entry)). The whole entry from 120 km at orbital speed, where
@@ -119,6 +119,24 @@ guessed aero coefficients in CatchSim (`quatsim/aero.py`).
 * **Hot-staging CAD.**
   - Grid fins in the hot-staging films use the CAD lattice.
   - The ship's flaps are tapered, with hinge fairings and aerocovers.
+  - The forward flaps sit 12° toward the lee side of the aft pair (V2 / V3).
+  - The booster films carry the V3 hot stage (truss and dome plates).
+* **New films** (see [Cinematic renders](#cinematic-renders) and [Hot staging](#hot-staging)):
+  - `--plume lava`: NASA LAVA's look, the exhaust mass fraction with its 90 % surface.
+  - `--camera stack`: the whole stack at full width.
+  - `--compare`: two runs side by side.
+  - `python -m rocketcfd.windfilm`: the clean booster film, only the air flowing along it.
+  - `python -m rocketcfd.windfilm --unsteady`: the pressure-fluctuation volume of an LES run.
+* **Re-entry.**
+  - The trajectory is 3-D, with heading, crossrange and bank reversals.
+  - `--target-range` finds the bank for a downrange.
+  - `--cfd-table` brings in CFD coefficients from `cases/reentry_aero_table.py`.
+  - The CFD case takes `--gamma`, checked against density-ratio scaling at Mach 15 (-6 %).
+* **CatchSim** (the catch video): a hot-staging prologue with a Starship model (its engines inside
+  the aft skirt), bow-shock and vapor cones from the trajectory's Mach number, and a new HUD.
+  `viz3d/tools/hotstage_export.py` drives the hot-stage glow from a rocketcfd run.
+* **Research notes:** `docs/research_notes.md` collects the literature, what has been taken from
+  it, and ideas for new videos.
 
 ### Earlier round (Nov 28: hot staging)
 
