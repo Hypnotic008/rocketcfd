@@ -667,6 +667,13 @@ the flow in the films comes from that. `ROCKETCFD_REF_CAD=0` draws our own surfa
 hot-staging films still use our own meshes (they have the dome's protection plates; the print model
 does not).
 
+The Starship model (`cad/Starship-V3.blend`) is exported once to `cad/starship_export/starship_v3_parts.npz`
+(hull, aft flaps, hinge parts, forward flaps; `tools/export_blend.py`, run with Blender's scripts
+disabled). The films draw it with its aft end at the ship's station and its flaps folded about
+their hinge lines: the re-entry film colours it with the tile temperatures (each vertex from the
+nearest heating panel), the hot-staging films carry it above the aft section. It is 50.9 m long
+against the CFD's 52 m, used as drawn.
+
 
 **The air around the booster** (`python -m rocketcfd.windfilm results/<run>`) is the clean film: a
 steel booster on a dark background and nothing but the air.

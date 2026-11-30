@@ -911,7 +911,15 @@ def film(res, path, seconds=24.0, fps=30, width=1920, height=1080, progress=None
             fc = np.column_stack([np.full(len(p_["faces"]), 3), p_["faces"]]).ravel()
             sh = pv.PolyData(p_["verts"], fc).compute_normals(cell_normals=False, point_normals=True,
                                                               split_vertices=False, auto_orient_normals=False)
-            meshes[key] = (p_, sh, fc)
+            # the detailed reference model when there is one (rocketcfd/refcad.py): drawn instead
+            # of the panels, each vertex taking the temperature of its nearest panel
+            from . import refcad
+            ref = refcad.starship_mesh(0.0, (key[0], key[0], key[1], key[1]), verbose=False)
+            near = None
+            if ref is not None:
+                from scipy.spatial import cKDTree
+                near = cKDTree(p_["c"]).query(np.asarray(ref.points))[1]
+            meshes[key] = (p_, sh, fc, ref, near)
         return meshes[key]
     plasma = mc.LinearSegmentedColormap.from_list("plasma_sheath", ["#000000", "#7a1f3d", "#ff5a36", "#ffb27a", "#fff0e0"])
     tile = "inferno"
@@ -936,10 +944,14 @@ def film(res, path, seconds=24.0, fps=30, width=1920, height=1080, progress=None
                "continuum": "#00b894"}
     dpi = 100
     for fi, k in enumerate(idx):
-        pan_k, ship_k, fc_k = mesh_for(int(k))
+        pan_k, ship_k, fc_k, ref_k, near_k = mesh_for(int(k))
         q, T, _ = surface_heating(res, int(k), pan=pan_k)
-        ship_a = ship_k.copy()
-        ship_a.cell_data["T"] = T
+        if ref_k is not None:
+            ship_a = ref_k.copy()
+            ship_a.point_data["T"] = T[near_k]
+        else:
+            ship_a = ship_k.copy()
+            ship_a.cell_data["T"] = T
         # the shock layer: an envelope over the windward side, ~1.2 m off the belly, at this
         # frame's angle of attack
         alk = np.radians(res["alpha"][k]) if pitch else al

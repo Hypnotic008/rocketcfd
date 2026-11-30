@@ -189,6 +189,15 @@ def _static_meshes(S, PB, cache=None, h=0.12):
     from .vehicles.starship import starship_sdf
     from .vehicles.super_heavy import super_heavy_sdf
     key = f"stack_{S.sep_gap:.2f}_{S.sl_cant:.1f}_{S.vac_cant:.1f}_{h:.3f}_{S.flap_sweep}_cad{S.cad}_v3"
+    from . import refcad
+    rb = refcad.booster_mesh(verbose=False)
+    rs = refcad.starship_mesh(S.x_ship_aft, tuple(S.flap_deflection), verbose=False)
+    if rb is not None and rs is not None:
+        # the detailed reference models, cut where the CFD's wall data takes over (the hot stage
+        # and the ship's aft section are drawn from the run's own surfaces)
+        out = [rb.clip("x", origin=(PB.tank_top_x + 0.02, 0, 0), invert=True),
+               rs.clip("x", origin=(S.x_ship_aft + S.skirt_height + 0.5, 0, 0), invert=False)]
+        return out
     if cache and os.path.exists(cache):
         with np.load(cache) as d:
             if str(d.get("key", "")) == key:
