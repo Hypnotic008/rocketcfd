@@ -49,8 +49,9 @@ def load_flow(path, stride=1):
     return g
 
 
-def fin_meshes(meta, fin_stl=None):
-    """The fitted grid fins as solid meshes in body coordinates."""
+def fin_meshes(meta, fin_stl=None, base=None, x_center=None):
+    """The fitted grid fins as solid meshes in body coordinates. base: a fin mesh in fin-local
+    coordinates (a, t, zr) to use instead (the reference CAD fin); x_center: its axial station."""
     from .vehicles.super_heavy import SuperHeavyParams, _az
     from .vehicles.grid_fin import GridFinParams
     model = meta.get("fins", {}).get("model", "none")
@@ -59,7 +60,9 @@ def fin_meshes(meta, fin_stl=None):
     P = SuperHeavyParams()
     defl = meta.get("fins", {}).get("deflection") or [0.0] * len(P.fin_azimuths)
     stl = fin_stl or os.path.join(HERE, "..", "results", "grid_fin_v3_light.stl")
-    if model == "parametric" and os.path.exists(stl):
+    if base is not None:
+        pass
+    elif model == "parametric" and os.path.exists(stl):
         base = pv.read(stl)
     else:                                   # fall back: triangulate the fin distance function
         from .vehicles.grid_fin import grid_fin_sdf, grid_fin_box
@@ -78,7 +81,7 @@ def fin_meshes(meta, fin_stl=None):
         a2, t2 = a * np.cos(d) - t * np.sin(d), a * np.sin(d) + t * np.cos(d)
         r = P.radius + zr
         m = base.copy()
-        m.points = np.stack([P.fin_x_center + a2, r * np.cos(th) - t2 * np.sin(th),
+        m.points = np.stack([(P.fin_x_center if x_center is None else x_center) + a2, r * np.cos(th) - t2 * np.sin(th),
                              r * np.sin(th) + t2 * np.cos(th)], 1)
         out.append(m)
     return out

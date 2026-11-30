@@ -658,6 +658,16 @@ vorticity, total-pressure ratio, speed (computed on demand from the saved flow).
 
 ## Cinematic renders
 
+**Reference CAD** (`rocketcfd/refcad.py`). When `cad/` holds the Super Heavy V3 print model (`Booster
+V3 Whole Booster.stl` and `Upgraded V3 Grid Fin.stl`), the booster films draw it instead of rocketcfd's
+own surface: Raptor 3 plumbing, thrust-section hardware, panel lines, the truss joints. It is scaled
+from millimetres (hull 30.5 mm -> 4.5 m), stretched 2 % along the axis to the 72.3 m the CFD uses, and
+turned so its chines and fins sit where ours do. The CFD keeps its own watertight parametric surface;
+the flow in the films comes from that. `ROCKETCFD_REF_CAD=0` draws our own surface instead. The
+hot-staging films still use our own meshes (they have the dome's protection plates; the print model
+does not).
+
+
 **The air around the booster** (`python -m rocketcfd.windfilm results/<run>`) is the clean film: a
 steel booster on a dark background and nothing but the air.
 - Thousands of thin streamlines start on the faces the air comes in through. They are drawn as

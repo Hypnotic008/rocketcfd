@@ -496,10 +496,18 @@ def main(argv=None):
 
 
 # ---------------------------------------------------------------- vehicle model for movies
-def vehicle_meshes(meta=None, h=0.06):
+def vehicle_meshes(meta=None, h=0.06, reference=True):
     """High-resolution booster body (cached STL, made once from the geometry) plus the grid fins at
     their deflections (rocketcfd.viewer.fin_meshes). Returns (body, [fins])."""
     from .viewer import fin_meshes
+    from . import refcad
+    ref = refcad.booster_mesh() if reference else None
+    if ref is not None:
+        # the detailed reference model (engines, plumbing, hot stage): see rocketcfd/refcad.py
+        fbase = refcad.grid_fin_local()
+        fins = fin_meshes(meta or {"fins": {"model": "parametric"}}, base=fbase,
+                          x_center=refcad.booster_fin_x() if fbase is not None else None)
+        return ref, fins
     root = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "results")
     os.makedirs(root, exist_ok=True)
     path = os.path.join(root, f"_body_v3b_h{h:g}.stl")
@@ -1224,7 +1232,7 @@ def render_flow(folder, out, width=1920, height=1080, fps=30, q=None, title=None
         cp_hi = float(max(abs(np.percentile(cph, 2)), abs(np.percentile(cph, 98)), 0.03))
         cp_range = [-cp_hi, cp_hi]
 
-    oilf = _OilFlow(vehicle_meshes(meta, h=0.25)[0]) if oil else None
+    oilf = _OilFlow(vehicle_meshes(meta, h=0.25, reference=False)[0]) if oil else None
     pl = setup_plotter(width, height)
     try:
         pl.set_background("#02040a", top="#121c30")
