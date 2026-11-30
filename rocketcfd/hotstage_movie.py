@@ -180,7 +180,7 @@ def bloom(img, strength=0.9, threshold=0.5):
     return (np.clip(out, 0, 1) * 255).astype(np.uint8)
 
 
-def _static_meshes(S, PB, cache=None, h=0.12):
+def _static_meshes(S, PB, cache=None, h=0.12, ship_whole=False):
     """The rest of the stack in plain steel, from the geometry: the booster from 30 m below the
     hot stage (chines, raceway) and the ship above its aft section (flaps, hinge fairings,
     aerocovers, nose). Built once (~1 min) and cached next to the snapshots."""
@@ -196,7 +196,7 @@ def _static_meshes(S, PB, cache=None, h=0.12):
         # the detailed reference models, cut where the CFD's wall data takes over (the hot stage
         # and the ship's aft section are drawn from the run's own surfaces)
         out = [rb.clip("x", origin=(PB.tank_top_x + 0.02, 0, 0), invert=True),
-               rs.clip("x", origin=(S.x_ship_aft + S.skirt_height + 0.5, 0, 0), invert=False)]
+               rs if ship_whole else rs.clip("x", origin=(S.x_ship_aft + S.skirt_height + 0.5, 0, 0), invert=False)]
         return out
     if cache and os.path.exists(cache):
         with np.load(cache) as d:
@@ -301,7 +301,15 @@ def render_hotstage(folder, out, quantity="temperature", camera="cutaway", width
         pd = pv.PolyData(v.astype(np.float64), np.column_stack([np.full(len(f), 3), f]).ravel())
         parts.append((name, sl, pd))
     rims = _plate_rims(S, PB) if ring == "v3" else []
-    statics = _static_meshes(S, PB, cache=os.path.join(folder, "snapshots", "stack_meshes.npz"))
+    # outside views with the reference models: the ship whole, its own aft skirt sitting on the hot
+    # stage (the CFD's plain skirt surface would read as a separate band between the stages); the
+    # cutaway keeps the CFD's aft section, whose inside it shows
+    from . import refcad
+    ship_whole = camera != "cutaway" and refcad.booster_mesh(verbose=False) is not None \
+        and refcad.starship_mesh(verbose=False) is not None
+    if ship_whole:
+        parts = [(n, sl, pd) for n, sl, pd in parts if n != "ship aft"]
+    statics = _static_meshes(S, PB, cache=os.path.join(folder, "snapshots", "stack_meshes.npz"), ship_whole=ship_whole)
     for i_, m_ in enumerate(statics):
         m_.point_data["rgb"] = _skin(m_, ship=(i_ == 1), R=S.radius)
     cut = camera == "cutaway"
