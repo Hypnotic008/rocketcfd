@@ -323,12 +323,24 @@ def render_hotstage(folder, out, quantity="temperature", camera="cutaway", width
         statics = [keep_far(s_) for s_ in statics]
     # the grid fins as the real CAD lattice (the flow saw them solid; the colours come from the
     # nearest sampled points of that solid shape)
+    fin_dx = 0.0
     if any(n == "grid fins" for n, _sl, _pd in parts) and getattr(PB, "fin_model", "none") != "none":
         try:
-            from .vehicles.super_heavy import grid_fin_cad_meshes
-            cad = []
-            for pts, tri in grid_fin_cad_meshes(PB):
-                cad.append(pv.PolyData(pts, np.column_stack([np.full(len(tri), 3), tri]).ravel()).clean())
+            from . import refcad
+            fbase = refcad.grid_fin_local() if refcad.booster_mesh(verbose=False) is not None else None
+            if fbase is not None:
+                # with the reference booster: its own grid fins, in its sockets (the CFD's fins sat
+                # fin_dx lower; their wall colours are looked up there)
+                from .viewer import fin_meshes
+                xs_ = refcad.booster_fin_x()
+                cad = fin_meshes({"fins": {"model": "parametric", "deflection": list(PB.fin_deflection_deg)}},
+                                 base=fbase, x_center=xs_)
+                fin_dx = xs_ - PB.fin_x_center
+            else:
+                from .vehicles.super_heavy import grid_fin_cad_meshes
+                cad = []
+                for pts, tri in grid_fin_cad_meshes(PB):
+                    cad.append(pv.PolyData(pts, np.column_stack([np.full(len(tri), 3), tri]).ravel()).clean())
             cadm = cad[0].merge(cad[1:]) if len(cad) > 1 else cad[0]
             if cut:
                 cadm = cadm.clip(normal=(0, 1, 0), origin=(0, 0.0, 0), invert=False)
@@ -340,7 +352,10 @@ def render_hotstage(folder, out, quantity="temperature", camera="cutaway", width
     maps = []
     for name, sl, pd in parts:
         src = hm["v"][sl]
-        maps.append(cKDTree(src).query(np.asarray(pd.points))[1])
+        q_ = np.asarray(pd.points, float)
+        if name == "grid fins" and fin_dx:
+            q_ = q_ - np.array([fin_dx, 0.0, 0.0])
+        maps.append(cKDTree(src).query(q_)[1])
 
     if quantity == "temperature":
         qkey, cmap, clim, unit, log = "hs_T", "inferno", [300.0, float(hm.get("T_c", 3600.0))], "K", False
