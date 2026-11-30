@@ -6,3 +6,4 @@ results/**/*.npz
 results/**/*.stl
 results/**/log.txt
 results/*.log
+results/**/*.vtp
