@@ -261,7 +261,8 @@ def _plate_rims(S, PB):
 
 def render_hotstage(folder, out, quantity="temperature", camera="cutaway", width=1920, height=1080, fps=30,
                     tween=3, start=0, still_frame=None, title=None, progress=None, volume=True, plane="xy",
-                    panels="temperature-pressure", histories=True, ghost=True, diagnose=False, plume="speed"):
+                    panels="temperature-pressure", histories=True, ghost=True, diagnose=False, plume="speed",
+                    frame_range=None):
     """panels: 'temperature-pressure' (the side panels) or 'schlieren' (density-gradient
     schlieren over gas temperature). histories: a small plot of the plates' pressure and gas
     temperature against time, with a cursor."""
@@ -430,8 +431,13 @@ def render_hotstage(folder, out, quantity="temperature", camera="cutaway", width
 
     n = len(files)
     frames = [(i, k / tween) for i in range(n - 1) for k in range(tween)] + [(n - 1, 0.0)]
+    n_all, f0 = len(frames), 0
     if still_frame is not None:
         frames = [frames[min(still_frame, len(frames) - 1)]]
+    elif frame_range is not None:
+        # one worker's share of a parallel render (hotstage_frame_count, cinematic --workers)
+        f0 = max(0, int(frame_range[0]))
+        frames = frames[f0:int(frame_range[1])]
     t_ign = float(meta.get("jets", {}).get("ignition", 0.02))
     t_vac = meta.get("jets", {}).get("vac_delay")             # None: a run before staggered starts
 
@@ -636,7 +642,7 @@ def render_hotstage(folder, out, quantity="temperature", camera="cutaway", width
                 if levs is not None:
                     pl.add_volume(img, scalars=sc_, cmap=cm_, clim=cl_, opacity=op_, shade=False, mapper="fixed_point",
                                   show_scalar_bar=False, render=False)
-        pl.camera_position = cam(fi / max(len(frames) - 1, 1))
+        pl.camera_position = cam((f0 + fi) / max(n_all - 1, 1) if still_frame is None else 0.0)
         pl.camera.view_angle = 30.0
         pl.render()                     # (a screenshot alone can return the previous frame's image)
         img3 = pl.screenshot(return_img=True)
@@ -769,6 +775,12 @@ def render_hotstage(folder, out, quantity="temperature", camera="cutaway", width
         writer.close()
     pl.close()
     return out
+
+
+def hotstage_frame_count(folder, tween=3, start=0):
+    """Frames in a render_hotstage film of this run (snapshots after `start`, tweened)."""
+    n = len(_snaps(folder)[start:])
+    return max(n - 1, 0) * max(tween, 1) + (1 if n else 0)
 
 
 def render_compare(folders, out, labels=None, title=None, still_frame=None, fps=30, **kw):

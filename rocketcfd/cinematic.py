@@ -424,6 +424,10 @@ def main(argv=None):
     ap.add_argument("--refine", type=int, default=None,
                     help="flow: cut the shock / vortex surfaces from the flow resampled this many times finer "
                          "(default: 2 on volumes recorded coarser than 0.45 m, else 1)")
+    ap.add_argument("--workers", type=int, default=1,
+                    help="hotstage: render in this many processes at once, each a slice of the frames, joined at "
+                         "the end (frames are independent; ~N times faster while the CPU has cores to spare)")
+    ap.add_argument("--frame-range", type=int, nargs=2, default=None, help=argparse.SUPPRESS)
     ap.add_argument("--still-frame", type=int, default=None, help="flow: write only this frame, as a PNG")
     ap.add_argument("--style", choices=STYLES, default="lava")
     ap.add_argument("--out", default=None, help="output file (default: in the results folder)")
@@ -455,7 +459,10 @@ def main(argv=None):
                                     ("_schlieren" if a.panels == "schlieren" else "") +
                                     (f"_{a.plume}" if a.plume != "speed" else "") +
                                     (f"_f{a.still_frame}" if a.still_frame is not None else "") + f".{ext}")
+        if a.workers > 1 and a.still_frame is None and not a.frame_range:
+            return _parallel_hotstage(a, out)
         render_hotstage(a.folder, out, a.quantity, a.camera, a.width, a.height, a.fps, tween=max(a.tween, 1),
+                        frame_range=a.frame_range,
                         start=a.start, still_frame=a.still_frame, title=a.title, volume=not a.no_volume, plane=a.plane, panels=a.panels,
                         ghost=not a.no_ghost, diagnose=a.diagnose, plume=a.plume,
                         progress=lambda i, n: print(f"frame {i}/{n}", flush=True))
@@ -545,6 +552,58 @@ def add_vehicle(pl, body, fins, color="#c9ced6"):
 
 
 # ---------------------------------------------------------------- buffet maps (LES statistics)
+def _parallel_hotstage(a, out):
+    """Render a hotstage film in a.workers processes (contiguous frame slices of the same command),
+    then join the pieces without re-encoding."""
+    import shutil
+    import subprocess
+    import sys
+    import tempfile
+    from .hotstage_movie import hotstage_frame_count
+    n = hotstage_frame_count(a.folder, max(a.tween, 1), a.start)
+    w = max(1, min(a.workers, n))
+    per = -(-n // w)
+    tmp = tempfile.mkdtemp(prefix="hotstage_parts_", dir=os.path.dirname(os.path.abspath(out)))
+    argv = [x for x in sys.argv[1:]]
+    # drop --workers / --out from the original command; each worker gets its slice and its own file
+    clean, skip = [], 0
+    for x in argv:
+        if skip:
+            skip -= 1
+            continue
+        if x in ("--workers", "--out"):
+            skip = 1
+            continue
+        clean.append(x)
+    procs, segs = [], []
+    for k in range(w):
+        k0, k1 = k * per, min(n, (k + 1) * per)
+        if k0 >= k1:
+            continue
+        seg = os.path.join(tmp, f"part{k:02d}.mp4")
+        segs.append(seg)
+        cmd = [sys.executable, "-m", "rocketcfd.cinematic"] + clean + ["--frame-range", str(k0), str(k1), "--out", seg]
+        log = open(seg + ".log", "w")
+        procs.append((subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT), log, k0, k1))
+    print(f"{n} frames in {len(procs)} processes (logs in {tmp})", flush=True)
+    bad = []
+    for p_, log, k0, k1 in procs:
+        if p_.wait() != 0:
+            bad.append(f"frames {k0}-{k1} (see {log.name})")
+        log.close()
+    if bad:
+        raise SystemExit("render failed: " + "; ".join(bad))
+    lst = os.path.join(tmp, "list.txt")
+    with open(lst, "w") as fh:
+        fh.write("".join(f"file '{os.path.abspath(s_)}'\n" for s_ in segs))
+    import imageio_ffmpeg
+    ff = imageio_ffmpeg.get_ffmpeg_exe()
+    subprocess.run([ff, "-y", "-loglevel", "error", "-f", "concat", "-safe", "0", "-i", lst, "-c", "copy",
+                    "-movflags", "+faststart", out], check=True)
+    shutil.rmtree(tmp, ignore_errors=True)
+    print(f"wrote {out}")
+
+
 def render_buffet(folder, out, width=1920, height=1080, start=0, title=None):
     """Mean surface pressure and its fluctuation (Cp_rms) over the recorded snapshots, on the
     windward and leeward sides: where an unsteady (LES) run buffets the hull and the fins'

@@ -50,8 +50,19 @@ def _sh_transform(P):
     return np.stack([(zp - SH_EXIT_MM) * s * k, yp * s, -xp * s], 1)
 
 
+_MEM = {}
+
+
 def booster_mesh(verbose=True):
-    """The reference Super Heavy (body, engines, hot stage) in body coordinates, or None."""
+    """The reference Super Heavy (body, engines, hot stage) in body coordinates, or None (kept in
+    memory after the first call: callers get a shallow copy)."""
+    if "booster" in _MEM:
+        return None if _MEM["booster"] is None else _MEM["booster"].copy(deep=False)
+    _MEM["booster"] = _booster_mesh(verbose)
+    return None if _MEM["booster"] is None else _MEM["booster"].copy(deep=False)
+
+
+def _booster_mesh(verbose=True):
     import pyvista as pv
     src = _find("Booster V3 Whole Booster.stl")
     if not (enabled() and src):
@@ -160,6 +171,14 @@ def _outer_skin(m, x_from=4.0, depth=0.35):
 
 
 def starship_mesh(x_aft=0.0, flaps=(0.0, 0.0, 0.0, 0.0), verbose=True):
+    """Cached per (x_aft, flaps): see _starship_mesh."""
+    key = ("ship", float(x_aft), tuple(float(f) for f in flaps))
+    if key not in _MEM:
+        _MEM[key] = _starship_mesh(x_aft, flaps, verbose)
+    return None if _MEM[key] is None else _MEM[key].copy(deep=False)
+
+
+def _starship_mesh(x_aft=0.0, flaps=(0.0, 0.0, 0.0, 0.0), verbose=True):
     """The reference Starship in rocketcfd's body frame (x up the axis from x_aft, belly -y, the
     flaps at +/-z), the flaps folded toward the belly by `flaps` [deg] (aft +z, aft -z, fwd +z,
     fwd -z, as StarshipParams.flap_deflection). One merged PolyData, or None."""

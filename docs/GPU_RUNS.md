@@ -19,6 +19,11 @@ python cases/hot_staging.py --h 0.4 --ring-h 0.06 --wall-h 0.035 --vac-delay 0.0
 
 When it finishes, the films. The app's Hot staging page has all of these in its film list.
 
+**Faster films.** Frames are independent, so `--workers 3` renders three slices at once and joins them
+(about 3x on a CPU with cores to spare; each worker also uses some GPU memory, so 3 is a good start on a
+6 GB card). For a quick look first: `--still-frame 120` (one PNG), or `--width 1280 --height 720
+--tween 2` (half the pixels, fewer in-between frames).
+
 ```bash
 python -m rocketcfd.hotstage report results/hot_staging_v4
 ```
