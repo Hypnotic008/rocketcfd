@@ -38,8 +38,10 @@ python -m rocketcfd.lava_render results/les_wake --preset reentry_lava --frames 
 python -m rocketcfd.lava_render results/hot_staging_les --preset hotstage_lava --frames 12 --samples 48 --out results/hot_staging_les/lava
 ```
 
-- `reentry_lava`: matte-white booster, sky-blue studio, vorticity / Q volume coloured
-  purple -> magenta -> orange -> yellow by the recorded density attribute.
+- `reentry_lava`: matte-white booster drawn vertical and tilted by `--aoa` (default 15°),
+  with the three V3 grid fins. The volume is normalized vorticity. Values below 0.055 of
+  the locked scale stay clear, emission is off, and the engine bay is faded so the chine
+  and grid-fin vortices read. Colour runs purple -> magenta -> orange -> yellow.
 - `hotstage_lava`: matte-white stack, hot exhaust (cream -> orange -> crimson, emissive)
   plus a cyan density-gradient channel for the displaced air.
 
@@ -52,7 +54,21 @@ Cycles runs out of the 6 GB.
 
 - `--les` on hot staging turns on Sutherland viscosity and the wall-modelled LES, with
   1 % inflow turbulence so the plume shear layer is not a laminar sheet.
-- `--scheme weno5z --rk 3` uses WENO-Z in smooth fluid, WENO3 next to walls and patch
-  edges, and SSP-RK3 in time.
+- `--scheme weno5z --rk 3` uses WENO-Z in smooth fluid and SSP-RK3 in time. Faces whose
+  WENO stencil touches a wall stay on Koren.
+
+## Slow-motion reentry movie
+
+The finished 9.83 s render is [docs/media/reentry_aoa15_h015_slowmo_10s.mp4](media/reentry_aoa15_h015_slowmo_10s.mp4).
+It is the h = 0.15 m, 15° AoA, V3-fin run (12.29 M cells, CD = 2.675 ± 0.015), 1080×1350, 32 samples, 24 fps.
+
+```bash
+python scripts/run_slowmo_pipeline.py --run-dir results/reentry_slowmo_h015_aoa15 --blender blender
+```
+
+`--run-dir`, `--out-dir`, `--cad-dir` and `--blender` override the defaults. The same paths
+can be set with `ROCKETCFD_RUN_DIR`, `ROCKETCFD_OUT_DIR`, `ROCKETCFD_CAD_DIR` and `BLENDER`.
+The pipeline locks one vorticity scale from the last snapshot, renders 1080×1350 at 32 samples,
+and encodes H.264 at CRF 17.
 - Patch faces copy the fine-grid conserved state onto the uncovered coarse fringe after
   each restriction, so the interface no longer keeps a stale coarse state.

@@ -90,6 +90,34 @@ def export_cad(mesh_dir, preset):
             print(f"CAD export skipped ({type(e).__name__}: {e})", flush=True)
     if not wrote:
         wrote.extend(_cad_fallback(mesh_dir, preset))
+    if preset == "reentry_lava":
+        wrote.extend(_export_grid_fins(mesh_dir))
+    return wrote
+
+
+def _export_grid_fins(mesh_dir):
+    """Place the three V3 reference grid fins in body coordinates, without pyvista."""
+    from .refcad import _find, _sh_transform
+    from .vehicles.super_heavy import SuperHeavyParams, _az
+    src = _find("Upgraded V3 Grid Fin.stl")
+    if not src:
+        return []
+    verts, faces = _read_stl(src)
+    body = _sh_transform(verts.astype(float))
+    x_center = float(0.5 * (body[:, 0].min() + body[:, 0].max()))
+    local = np.stack([body[:, 0] - x_center, -body[:, 1], body[:, 2] - 4.5], 1)
+    P = SuperHeavyParams()
+    wrote = []
+    a, t, zr = local[:, 0], local[:, 1], local[:, 2]
+    for k, az in enumerate(P.fin_azimuths):
+        th = _az(az)
+        r = P.radius + zr
+        placed = np.stack([x_center + a, r * np.cos(th) - t * np.sin(th),
+                           r * np.sin(th) + t * np.cos(th)], 1)
+        path = os.path.join(mesh_dir, f"grid_fin_{k}.stl")
+        if not os.path.exists(path):
+            _write_stl(path, placed, faces)
+        wrote.append(path)
     return wrote
 
 
@@ -141,12 +169,12 @@ def _channels(preset):
     return ["density", "mach", "vorticity", "Q", "grad_rho"]
 
 
-def render_frame(blender, preset, vdb, png, mesh_dir, width, height, samples, device):
+def render_frame(blender, preset, vdb, png, mesh_dir, width, height, samples, device, aoa=15.0):
     script = os.path.join(os.path.dirname(__file__), "blender", "lava_scene.py")
     cmd = [blender, "--background", "--python", script, "--",
            "--preset", preset, "--vdb", vdb, "--out", png,
            "--mesh-dir", mesh_dir, "--width", str(width), "--height", str(height),
-           "--samples", str(samples), "--device", device]
+           "--samples", str(samples), "--device", device, "--aoa", str(aoa), "--vertical", "1"]
     print(" ".join(cmd), flush=True)
     subprocess.check_call(cmd)
 
@@ -173,6 +201,7 @@ def main(argv=None):
     ap.add_argument("--blender", default=None)
     ap.add_argument("--skip-render", action="store_true", help="write VDB files only")
     ap.add_argument("--fps", type=int, default=24)
+    ap.add_argument("--aoa", type=float, default=15.0, help="reentry_lava: tilt the vertical booster by this angle of attack [deg]")
     a = ap.parse_args(argv)
 
     out = a.out or os.path.join(a.run, "lava_" + a.preset)
@@ -193,7 +222,7 @@ def main(argv=None):
         if a.skip_render:
             continue
         png = os.path.join(out, f"frame_{idx:04d}.png")
-        render_frame(blender, a.preset, vdb, png, mesh_dir, a.width, a.height, a.samples, a.device)
+        render_frame(blender, a.preset, vdb, png, mesh_dir, a.width, a.height, a.samples, a.device, aoa=a.aoa)
         pngs.append(png)
     if len(pngs) > 1:
         assemble_mp4(os.path.join(out, "frame_*.png"), os.path.join(out, a.preset + ".mp4"), fps=a.fps)

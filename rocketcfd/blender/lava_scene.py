@@ -1,11 +1,12 @@
 """Headless Blender Cycles scene for rocketcfd LAVA renders.
 
 Invoked as:
-  blender --background --python rocketcfd/blender/lava_scene.py -- --preset reentry_lava ...
+  blender --background --python rocketcfd/blender/lava_scene.py -- --preset reentry_lava --aoa 5.0 ...
 
 Presets
-  reentry_lava   white studio booster, vorticity/Q volume on a purple-yellow Mach ramp
-  hotstage_lava  white stack, hot exhaust emission + cyan displaced-air volume
+  reentry_lava   white studio booster (vertical, tilted by simulated AoA), sky-blue backdrop,
+                 self-shadowed vorticity volume (purple->magenta->orange->yellow) with engine-bay fade
+  hotstage_lava  white stack, hot exhaust emission (cream->orange->crimson) + cyan displaced-air volume
 """
 import math
 import os
@@ -22,16 +23,18 @@ def _argv():
 
 
 def _parse(argv):
-    out = dict(preset="reentry_lava", vdb="", out="", width=1280, height=720, samples=64,
-               frame=1, mesh_dir="", device="auto")
+    out = dict(preset="reentry_lava", vdb="", out="", width=1080, height=1350, samples=64,
+               frame=1, mesh_dir="", device="auto", aoa=5.0, vertical=1)
     i = 0
     while i < len(argv):
         a = argv[i]
         if a.startswith("--") and i + 1 < len(argv) and not argv[i + 1].startswith("--"):
             key = a[2:].replace("-", "_")
             val = argv[i + 1]
-            if key in ("width", "height", "samples", "frame"):
+            if key in ("width", "height", "samples", "frame", "vertical"):
                 val = int(val)
+            elif key in ("aoa",):
+                val = float(val)
             out[key] = val
             i += 2
         else:
@@ -73,9 +76,10 @@ def _device(prefer):
     except Exception:
         pass
     scene.cycles.use_adaptive_sampling = True
-    scene.cycles.volume_step_rate = 1.0
-    scene.cycles.volume_max_steps = 256
-    # 6 GB laptop: modest tiles, leave headroom for the volume
+    scene.cycles.volume_step_rate = 0.5
+    scene.cycles.volume_max_steps = 512
+    scene.cycles.volume_bounces = 4
+    scene.cycles.max_bounces = 8
     scene.cycles.tile_size = 256
     print(f"cycles device {chosen}", flush=True)
     return chosen
@@ -90,26 +94,29 @@ def _world(color, strength=1.0):
     bg.inputs[1].default_value = strength
 
 
-def _sun_and_area():
-    bpy.ops.object.light_add(type="SUN", location=(8, -12, 18))
+def _studio_lights(centre, span):
+    bpy.ops.object.light_add(type="SUN", location=(centre.x + 30, centre.y - 40, centre.z + 45))
     sun = bpy.context.object
-    sun.data.energy = 3.0
-    sun.data.angle = math.radians(8)
-    sun.rotation_euler = (math.radians(40), math.radians(15), math.radians(30))
-    bpy.ops.object.light_add(type="AREA", location=(-10, 8, 6))
+    sun.data.energy = 4.4
+    sun.data.angle = math.radians(3.5)
+    sun.rotation_euler = (math.radians(48), math.radians(20), math.radians(32))
+
+    bpy.ops.object.light_add(type="AREA", location=(centre.x - 0.8 * span, centre.y + 0.9 * span, centre.z + 0.4 * span))
     area = bpy.context.object
-    area.data.energy = 400
-    area.data.size = 12
-    area.rotation_euler = (math.radians(70), 0, math.radians(-40))
+    area.data.energy = 14000.0
+    area.data.size = 0.8 * span
+    area.data.color = (0.90, 0.95, 1.0)
+    direction = centre - area.location
+    area.rotation_euler = direction.to_track_quat("-Z", "Y").to_euler()
 
 
 def _white_material():
     mat = bpy.data.materials.new("studio_white")
     mat.use_nodes = True
     bsdf = mat.node_tree.nodes["Principled BSDF"]
-    bsdf.inputs["Base Color"].default_value = (0.92, 0.93, 0.94, 1)
-    bsdf.inputs["Roughness"].default_value = 0.55
-    bsdf.inputs["Specular IOR Level"].default_value = 0.25
+    bsdf.inputs["Base Color"].default_value = (0.95, 0.96, 0.97, 1.0)
+    bsdf.inputs["Roughness"].default_value = 0.42
+    bsdf.inputs["Specular IOR Level"].default_value = 0.30
     return mat
 
 
@@ -134,134 +141,216 @@ def _import_meshes(mesh_dir, mat):
     return objs
 
 
-def _import_vdb(path):
-    if not path or not os.path.exists(path):
-        # multi-grid fallback writes siblings; import every matching vdb
-        folder = os.path.dirname(path) if path else ""
-        stem = os.path.splitext(os.path.basename(path))[0] if path else ""
-        found = []
-        if folder and os.path.isdir(folder):
-            for fn in sorted(os.listdir(folder)):
-                if fn.startswith(stem) and fn.endswith(".vdb"):
-                    found.append(os.path.join(folder, fn))
-        return found
-    return [path]
+def _pick_vdb_paths(path, preset):
+    if not path:
+        return {}
+    folder = os.path.dirname(os.path.abspath(path))
+    stem = os.path.splitext(os.path.basename(path))[0]
+    def sib(name):
+        p = os.path.join(folder, f"{stem}_{name}.vdb")
+        return p if os.path.exists(p) and os.path.getsize(p) > 500 else None
+
+    picked = {}
+    if preset == "reentry_lava":
+        vort = sib("vorticity")
+        if vort:
+            picked["vorticity"] = vort
+        elif os.path.exists(path):
+            picked["primary"] = path
+    else:
+        for k in ("exhaust", "T", "vorticity", "grad_rho"):
+            p = sib(k)
+            if p:
+                picked[k] = p
+        if not picked and os.path.exists(path):
+            picked["primary"] = path
+    return picked
 
 
-def _volume_object(paths):
-    objs = []
-    for p in paths:
-        before = set(bpy.data.objects)
-        bpy.ops.object.volume_import(filepath=p, align="WORLD")
-        for o in bpy.data.objects:
-            if o not in before and o.type == "VOLUME":
-                o.data.grids.load()
-                objs.append(o)
-    return objs
+def _load_volume(path, name="lava_vol"):
+    before = set(bpy.data.objects)
+    bpy.ops.object.volume_import(filepath=path, align="WORLD")
+    for o in bpy.data.objects:
+        if o not in before and o.type == "VOLUME":
+            o.name = name
+            o.data.grids.load()
+            return o
+    return None
 
 
-def _ramp_material(volume, preset):
-    mat = bpy.data.materials.new("lava_volume")
+def _reentry_vorticity_material(volume):
+    """NASA LAVA style: transparent freestream, faded engine-bay skirt so chine & grid-fin vortices pop."""
+    mat = bpy.data.materials.new("lava_reentry_vort")
+    mat.use_nodes = True
+    nt = mat.node_tree
+    nt.nodes.clear()
+
+    out = nt.nodes.new("ShaderNodeOutputMaterial")
+    vol = nt.nodes.new("ShaderNodeVolumePrincipled")
+    attr = nt.nodes.new("ShaderNodeAttribute")
+    names = [g.name for g in volume.data.grids]
+    grid_name = names[0] if names else "vorticity"
+    attr.attribute_name = grid_name
+
+    # Normalized vorticity (0..1): ambient air < 0.055 -> 0.0 (transparent)
+    mr = nt.nodes.new("ShaderNodeMapRange")
+    mr.clamp = True
+    mr.interpolation_type = "SMOOTHSTEP"
+    mr.inputs["From Min"].default_value = 0.055
+    mr.inputs["From Max"].default_value = 0.80
+    mr.inputs["To Min"].default_value = 0.0
+    mr.inputs["To Max"].default_value = 1.0
+
+    pw = nt.nodes.new("ShaderNodeMath")
+    pw.operation = "POWER"
+    pw.inputs[1].default_value = 1.05
+
+    # Axial engine-bay fade in volume's local object coordinates (X = booster axial station in meters)
+    # Engines are at x = 0..10 m -> attenuate to 0.18x so chine vortices (x = 12..65 m) & grid fins (x = 62..72 m) stand out!
+    tc = nt.nodes.new("ShaderNodeTexCoord")
+    sep = nt.nodes.new("ShaderNodeSeparateXYZ")
+    fade = nt.nodes.new("ShaderNodeMapRange")
+    fade.clamp = True
+    fade.interpolation_type = "SMOOTHSTEP"
+    fade.inputs["From Min"].default_value = 4.0
+    fade.inputs["From Max"].default_value = 18.0
+    fade.inputs["To Min"].default_value = 0.16
+    fade.inputs["To Max"].default_value = 1.25
+
+    mul_fade = nt.nodes.new("ShaderNodeMath")
+    mul_fade.operation = "MULTIPLY"
+
+    mul_d = nt.nodes.new("ShaderNodeMath")
+    mul_d.operation = "MULTIPLY"
+    mul_d.inputs[1].default_value = 1.65
+
+    ramp = nt.nodes.new("ShaderNodeValToRGB")
+    ramp.color_ramp.elements[0].position = 0.0
+    ramp.color_ramp.elements[0].color = (0.30, 0.10, 0.62, 1.0)
+    ramp.color_ramp.elements[1].position = 1.0
+    ramp.color_ramp.elements[1].color = (1.00, 0.94, 0.35, 1.0)
+    e1 = ramp.color_ramp.elements.new(0.28)
+    e1.color = (0.68, 0.18, 0.56, 1.0)
+    e2 = ramp.color_ramp.elements.new(0.60)
+    e2.color = (0.96, 0.44, 0.22, 1.0)
+    e3 = ramp.color_ramp.elements.new(0.84)
+    e3.color = (1.00, 0.78, 0.24, 1.0)
+
+    vol.inputs["Density Attribute"].default_value = ""
+    vol.inputs["Anisotropy"].default_value = 0.25
+    vol.inputs["Emission Strength"].default_value = 0.0
+
+    nt.links.new(attr.outputs["Fac"], mr.inputs["Value"])
+    nt.links.new(mr.outputs["Result"], pw.inputs[0])
+    nt.links.new(tc.outputs["Object"], sep.inputs["Vector"])
+    nt.links.new(sep.outputs["X"], fade.inputs["Value"])
+    nt.links.new(pw.outputs["Value"], mul_fade.inputs[0])
+    nt.links.new(fade.outputs["Result"], mul_fade.inputs[1])
+    nt.links.new(mul_fade.outputs["Value"], mul_d.inputs[0])
+    nt.links.new(mul_d.outputs["Value"], vol.inputs["Density"])
+    nt.links.new(mr.outputs["Result"], ramp.inputs["Fac"])
+    nt.links.new(ramp.outputs["Color"], vol.inputs["Color"])
+    nt.links.new(vol.outputs["Volume"], out.inputs["Volume"])
+
+    volume.data.materials.clear()
+    volume.data.materials.append(mat)
+    return mat
+
+
+def _hotstage_material(volume, role="plume"):
+    mat = bpy.data.materials.new(f"lava_hotstage_{role}")
     mat.use_nodes = True
     nt = mat.node_tree
     nt.nodes.clear()
     out = nt.nodes.new("ShaderNodeOutputMaterial")
     vol = nt.nodes.new("ShaderNodeVolumePrincipled")
     attr = nt.nodes.new("ShaderNodeAttribute")
-    ramp = nt.nodes.new("ShaderNodeValToRGB")
-    # map a scalar attribute through the LAVA colour ramp
-    if preset == "hotstage_lava":
-        attr.attribute_name = "density"
-        # cream -> orange -> crimson, with emission from temperature if present
-        ramp.color_ramp.elements[0].position = 0.0
-        ramp.color_ramp.elements[0].color = (0.95, 0.90, 0.75, 1)
-        ramp.color_ramp.elements[1].position = 1.0
-        ramp.color_ramp.elements[1].color = (0.45, 0.04, 0.03, 1)
-        mid = ramp.color_ramp.elements.new(0.45)
-        mid.color = (1.0, 0.35, 0.05, 1)
-        vol.inputs["Density"].default_value = 4.0
-        vol.inputs["Emission Strength"].default_value = 6.0
-        vol.inputs["Blackbody Intensity"].default_value = 0.0
-    else:
-        attr.attribute_name = "density"
-        # purple -> magenta -> orange -> yellow
-        ramp.color_ramp.elements[0].position = 0.0
-        ramp.color_ramp.elements[0].color = (0.35, 0.05, 0.65, 1)
-        ramp.color_ramp.elements[1].position = 1.0
-        ramp.color_ramp.elements[1].color = (1.0, 0.92, 0.15, 1)
-        m1 = ramp.color_ramp.elements.new(0.35)
-        m1.color = (0.85, 0.10, 0.55, 1)
-        m2 = ramp.color_ramp.elements.new(0.65)
-        m2.color = (1.0, 0.40, 0.08, 1)
-        vol.inputs["Density"].default_value = 18.0
-        vol.inputs["Emission Strength"].default_value = 1.2
-    nt.links.new(attr.outputs["Fac"], ramp.inputs["Fac"])
-    nt.links.new(ramp.outputs["Color"], vol.inputs["Color"])
-    nt.links.new(ramp.outputs["Color"], vol.inputs["Emission Color"])
-    nt.links.new(vol.outputs["Volume"], out.inputs["Volume"])
-    volume.data.materials.append(mat)
-    # density grid name: Blender uses the VDB grid name
     names = [g.name for g in volume.data.grids]
-    if names:
-        attr.attribute_name = names[0]
-        vol.inputs["Density Attribute"].default_value = names[0]
+    attr.attribute_name = names[0] if names else "density"
+
+    mr = nt.nodes.new("ShaderNodeMapRange")
+    mr.clamp = True
+    mr.interpolation_type = "SMOOTHSTEP"
+
+    if role == "air":
+        mr.inputs["From Min"].default_value = 0.08
+        mr.inputs["From Max"].default_value = 0.75
+        mul_d = nt.nodes.new("ShaderNodeMath")
+        mul_d.operation = "MULTIPLY"
+        mul_d.inputs[1].default_value = 0.8
+        vol.inputs["Color"].default_value = (0.35, 0.84, 0.90, 1.0)
+        vol.inputs["Density Attribute"].default_value = ""
+        vol.inputs["Emission Strength"].default_value = 0.0
+        nt.links.new(attr.outputs["Fac"], mr.inputs["Value"])
+        nt.links.new(mr.outputs["Result"], mul_d.inputs[0])
+        nt.links.new(mul_d.outputs["Value"], vol.inputs["Density"])
+    else:
+        mr.inputs["From Min"].default_value = 0.12
+        mr.inputs["From Max"].default_value = 0.90
+        mul_d = nt.nodes.new("ShaderNodeMath")
+        mul_d.operation = "MULTIPLY"
+        mul_d.inputs[1].default_value = 2.2
+        mul_e = nt.nodes.new("ShaderNodeMath")
+        mul_e.operation = "MULTIPLY"
+        mul_e.inputs[1].default_value = 3.5
+        ramp = nt.nodes.new("ShaderNodeValToRGB")
+        ramp.color_ramp.elements[0].position = 0.0
+        ramp.color_ramp.elements[0].color = (0.45, 0.04, 0.02, 1.0)
+        ramp.color_ramp.elements[1].position = 1.0
+        ramp.color_ramp.elements[1].color = (1.00, 0.94, 0.78, 1.0)
+        mid = ramp.color_ramp.elements.new(0.45)
+        mid.color = (1.00, 0.34, 0.04, 1.0)
+        vol.inputs["Density Attribute"].default_value = ""
+        nt.links.new(attr.outputs["Fac"], mr.inputs["Value"])
+        nt.links.new(mr.outputs["Result"], mul_d.inputs[0])
+        nt.links.new(mul_d.outputs["Value"], vol.inputs["Density"])
+        nt.links.new(mr.outputs["Result"], mul_e.inputs[0])
+        nt.links.new(mul_e.outputs["Value"], vol.inputs["Emission Strength"])
+        nt.links.new(mr.outputs["Result"], ramp.inputs["Fac"])
+        nt.links.new(ramp.outputs["Color"], vol.inputs["Color"])
+        nt.links.new(ramp.outputs["Color"], vol.inputs["Emission Color"])
+
+    nt.links.new(vol.outputs["Volume"], out.inputs["Volume"])
+    volume.data.materials.clear()
+    volume.data.materials.append(mat)
     return mat
 
 
-def _second_channel(volume, grid_name, color, density):
-    """Add a second Principled Volume for the cyan displaced-air channel, mixed in."""
-    mat = volume.data.materials[0]
-    nt = mat.node_tree
-    out = nt.nodes["Material Output"]
-    base = [n for n in nt.nodes if n.type == "PRINCIPLED_VOLUME"][0]
-    vol2 = nt.nodes.new("ShaderNodeVolumePrincipled")
-    vol2.inputs["Color"].default_value = (*color, 1)
-    vol2.inputs["Density"].default_value = density
-    vol2.inputs["Density Attribute"].default_value = grid_name
-    add = nt.nodes.new("ShaderNodeAddShader")
-    # disconnect existing volume link
-    for link in list(nt.links):
-        if link.to_node == out:
-            nt.links.remove(link)
-    nt.links.new(base.outputs["Volume"], add.inputs[0])
-    nt.links.new(vol2.outputs["Volume"], add.inputs[1])
-    nt.links.new(add.outputs["Shader"], out.inputs["Volume"])
-
-
 def _bounds(objects):
+    bpy.context.view_layer.update()
     pts = []
     for o in objects:
         for c in o.bound_box:
             pts.append(o.matrix_world @ Vector(c))
     if not pts:
         return Vector((0, 0, 0)), 10.0
-    arr = np_bounds(pts)
-    return arr
-
-
-def np_bounds(pts):
     xs = [p.x for p in pts]; ys = [p.y for p in pts]; zs = [p.z for p in pts]
     centre = Vector(((min(xs)+max(xs))/2, (min(ys)+max(ys))/2, (min(zs)+max(zs))/2))
     span = max(max(xs)-min(xs), max(ys)-min(ys), max(zs)-min(zs), 1.0)
     return centre, span
 
 
-def _camera(preset, targets):
+def _camera(preset, targets, vertical=1):
     bpy.ops.object.camera_add()
     cam = bpy.context.object
     bpy.context.scene.camera = cam
-    cam.data.lens = 50
-    cam.data.sensor_fit = "HORIZONTAL"
+    cam.data.lens = 55
+    cam.data.sensor_fit = "AUTO"
     cam.data.sensor_width = 36
     centre, span = _bounds(targets)
-    dist = 1.8 * span
     if preset == "hotstage_lava":
-        cam.location = centre + Vector((0.55 * dist, -0.85 * dist, 0.35 * dist))
+        dist = 1.45 * span
+        cam.location = centre + Vector((0.45 * dist, -0.82 * dist, 0.36 * dist))
+    elif vertical:
+        # Vertical AoA-tilted booster: 3/4 view showing chines, grid fins at top, engines at bottom, and full wake
+        dist = 1.62 * span
+        cam.location = centre + Vector((0.36 * dist, -0.92 * dist, 0.14 * dist))
     else:
-        cam.location = centre + Vector((-0.25 * dist, -0.95 * dist, 0.30 * dist))
+        dist = 1.48 * span
+        cam.location = centre + Vector((-0.38 * dist, -0.88 * dist, 0.30 * dist))
     direction = centre - cam.location
     cam.rotation_euler = direction.to_track_quat("-Z", "Y").to_euler()
-    cam.data.clip_end = max(200.0, 8.0 * span)
+    cam.data.clip_end = max(300.0, 10.0 * span)
     return cam
 
 
@@ -274,43 +363,76 @@ def build(args):
     scene.render.resolution_percentage = 100
     scene.cycles.samples = int(args["samples"])
     scene.render.image_settings.file_format = "PNG"
-    scene.render.filepath = args["out"]
+    scene.render.filepath = os.path.abspath(args["out"])
     scene.render.film_transparent = False
+
+    scene.view_settings.view_transform = "AgX"
+    try:
+        scene.view_settings.look = "AgX - Punchy"
+    except Exception:
+        pass
+    scene.view_settings.exposure = 0.25
+
     if args["preset"] == "hotstage_lava":
-        _world((0.78, 0.80, 0.82), 0.8)
+        _world((0.86, 0.88, 0.90), 1.0)
     else:
-        _world((0.55, 0.74, 0.92), 1.1)          # light sky blue
-    _sun_and_area()
+        _world((0.52, 0.82, 0.98), 1.25)
+
     mat = _white_material()
     meshes = _import_meshes(args.get("mesh_dir", ""), mat)
-    paths = _import_vdb(args["vdb"])
-    vols = _volume_object(paths)
-    if vols:
-        _ramp_material(vols[0], args["preset"])
-        names = [g.name for g in vols[0].data.grids]
-        if args["preset"] == "hotstage_lava":
-            # cyan displaced air if a second grid or a sibling file is present
-            air = None
-            for v in vols:
-                for g in v.data.grids:
-                    if g.name in ("grad_rho", "air", "shock"):
-                        air = g.name
-            if air:
-                _second_channel(vols[0], air, (0.25, 0.85, 0.90), 1.6)
-            elif len(vols) > 1:
-                _ramp_material(vols[1], "reentry_lava")
-    _camera(args["preset"], meshes + vols)
-    # ground plane for contact shadow, under the framed objects
-    centre, span = _bounds(meshes + vols)
-    bpy.ops.mesh.primitive_plane_add(size=max(40.0, 4.0 * span), location=(centre.x, centre.y, centre.z - 0.55 * span))
-    ground = bpy.context.object
-    gmat = bpy.data.materials.new("ground")
-    gmat.use_nodes = True
-    gmat.node_tree.nodes["Principled BSDF"].inputs["Base Color"].default_value = (0.75, 0.78, 0.80, 1)
-    gmat.node_tree.nodes["Principled BSDF"].inputs["Roughness"].default_value = 0.9
-    ground.data.materials.append(gmat)
+    picked = _pick_vdb_paths(args["vdb"], args["preset"])
+    vols = []
+    if args["preset"] == "reentry_lava":
+        vpath = picked.get("vorticity") or picked.get("primary")
+        if vpath:
+            v = _load_volume(vpath, "reentry_vorticity")
+            if v:
+                _reentry_vorticity_material(v)
+                vols.append(v)
+    else:
+        ppath = picked.get("T") or picked.get("exhaust") or picked.get("vorticity") or picked.get("primary")
+        if ppath:
+            v = _load_volume(ppath, "hotstage_plume")
+            if v:
+                _hotstage_material(v, "plume")
+                vols.append(v)
+        apath = picked.get("grad_rho")
+        if apath and apath != ppath:
+            v2 = _load_volume(apath, "hotstage_air")
+            if v2:
+                _hotstage_material(v2, "air")
+                vols.append(v2)
+
+    # Reorient CAD + VDB together: vertical (engines down at z=0, grid fins up at z=71m) tilted by simulated AoA
+    vertical = int(args.get("vertical", 1)) if args["preset"] == "reentry_lava" else 0
+    if vertical:
+        aoa_deg = float(args.get("aoa", 5.0))
+        bpy.ops.object.empty_add(type="PLAIN_AXES", location=(0, 0, 0))
+        root = bpy.context.object
+        root.name = "vehicle_root"
+        for o in meshes + vols:
+            o.parent = root
+        # +X (booster axis, engines->top) rotated -90 deg around Y points straight UP (+Z);
+        # adding +aoa_deg tilts the booster by its simulated AoA off vertical!
+        root.rotation_euler = (0.0, math.radians(-90.0 + aoa_deg), 0.0)
+        bpy.context.view_layer.update()
+
+    targets = meshes if meshes else vols
+    centre, span = _bounds(targets)
+    _studio_lights(centre, span)
+    _camera(args["preset"], targets, vertical=vertical)
+
+    if args["preset"] == "hotstage_lava":
+        bpy.ops.mesh.primitive_plane_add(size=max(60.0, 4.0 * span), location=(centre.x, centre.y, centre.z - 0.55 * span))
+        ground = bpy.context.object
+        gmat = bpy.data.materials.new("ground")
+        gmat.use_nodes = True
+        gmat.node_tree.nodes["Principled BSDF"].inputs["Base Color"].default_value = (0.90, 0.91, 0.92, 1.0)
+        gmat.node_tree.nodes["Principled BSDF"].inputs["Roughness"].default_value = 0.85
+        ground.data.materials.append(gmat)
+
     bpy.ops.render.render(write_still=True)
-    print("wrote", args["out"], flush=True)
+    print("wrote", scene.render.filepath, flush=True)
 
 
 if __name__ == "__main__":

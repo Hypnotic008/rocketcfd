@@ -36,6 +36,22 @@ guessed aero coefficients in CatchSim (`quatsim/aero.py`).
 | Hot-staging separation, quasi-steady frozen-gap ladder (`cases/hot_staging_separation.py`) | done, needs GPU runs |
 | Films: LAVA-style plume, exhaust paths, air + exhaust, whole stack, side by side; the clean booster air film | done, smoke-tested |
 
+## Slow-motion booster reentry
+
+<video src="docs/media/reentry_aoa15_h015_slowmo_10s.mp4" controls width="540"></video>
+
+[reentry_aoa15_h015_slowmo_10s.mp4](docs/media/reentry_aoa15_h015_slowmo_10s.mp4): 9.83 s, 236 frames, 1080×1350, 24 fps.
+
+Verified run: cell size **h = 0.15 m** (12.29 M cells), **15°** angle of attack, V3 grid fins, **CD = 2.675 ± 0.015**. The booster is drawn vertical and tilted by that angle of attack. The volume is normalized vorticity on the purple → magenta → orange → yellow ramp, with the freestream left clear and the engine bay faded so the chine and grid-fin vortices read.
+
+Rebuild it with the four-stage pipeline (paths are flags or environment variables; the verified numbers are the defaults):
+
+```bash
+python scripts/run_slowmo_pipeline.py --blender blender
+```
+
+See [docs/LAVA_RENDER.md](docs/LAVA_RENDER.md).
+
 ### What changed in the latest round (Nov 29: two-species hot staging, films, re-entry from orbit)
 
 * **Starship entry from orbit** (`python -m rocketcfd.reentry`, see
