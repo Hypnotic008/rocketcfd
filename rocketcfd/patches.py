@@ -272,8 +272,9 @@ class PatchGrid:
             return alloc
 
         t0 = time.time()
-        if share_stage and kw.get("turbulence"):
-            raise ValueError("share_stage is for runs without a turbulence model")
+        turb = kw.get("turbulence") or {}
+        if share_stage and turb and turb.get("model", "sst") != "les":
+            raise ValueError("share_stage is for inviscid or LES runs (SST keeps its own stage buffers)")
         self.share_stage = bool(share_stage)
         stage = {}
         mx = int(sizes.max())
@@ -281,7 +282,7 @@ class PatchGrid:
 
         def stage_scratch(name, shape, dt=None):
             if name not in stage:
-                size = {"U1": 5 * mx, "R": 5 * n_int, "S": mx, "Q1": mx}.get(name, n_int)
+                size = {"U1": 5 * mx, "U2": 5 * mx, "R": 5 * n_int, "S": mx, "Q1": mx, "Q2": mx}.get(name, n_int)
                 stage[name] = torch.zeros(size, dtype=dt or dtype, device=self.device)
             return stage[name][:int(np.prod(shape))].view(shape)
         if share_stage:
@@ -318,6 +319,7 @@ class PatchGrid:
         self.rank = np.empty(self.n_grids, int)
         self.rank[order] = np.arange(self.n_grids)
         self._build_coupling()
+        self._build_fringe()
         if verbose:
             cells = [int(np.prod(s.n)) for s in self.grids]
             print(f"PatchGrid: base {cells[0]/1e6:.2f} M cells + {len(cells)-1} patches "
@@ -632,6 +634,80 @@ class PatchGrid:
             if s0.tracer:
                 s0._L(self._rk, r["n"], [self._wbuf("Q"), 1, v["d1"], 0, v["start"], v["s1"], 0, v["w"]])
 
+    def _build_fringe(self):
+        """Coarse fluid cells that touch a covered cell but are not themselves covered.
+
+        Restriction makes covered cells match the fine average. The uncovered fringe used to
+        keep its own state, so mass and momentum jumped across the patch face. These cells are
+        filled from the finest patch that contains their centre (conserved variables).
+        """
+        from scipy import ndimage
+        self.fringe = []
+        base = self.base
+        shape = tuple(m + 2 * NG for m in base.n)
+        covered = np.zeros(shape, bool)
+        for r in self.restrict:
+            if r["g"] == 0:
+                covered.ravel()[np.asarray(r["cells"])] = True
+        if not covered.any():
+            return
+        near = ndimage.binary_dilation(covered, iterations=1) & ~covered & base.fluid
+        near[:NG] = near[-NG:] = False
+        near[:, :NG] = near[:, -NG:] = False
+        near[:, :, :NG] = near[:, :, -NG:] = False
+        flat = np.flatnonzero(near.ravel())
+        if flat.size == 0:
+            return
+        ijk = np.unravel_index(flat, shape)
+        X = np.stack([base.axes[d][ijk[d]] for d in range(3)])
+        # finest patch whose interior contains the point
+        donor = np.full(flat.size, -1)
+        best = np.full(flat.size, np.inf)
+        for p in range(1, len(self.grids)):
+            g = self.grids[p]
+            # fringe centres sit just outside the patch faces; still take the value from that patch
+            hpad = [float(np.min(np.diff(base.faces[d]))) for d in range(3)]
+            inside = np.ones(X.shape[1], bool)
+            for d in range(3):
+                inside &= (X[d] >= g.faces[d][0] - hpad[d]) & (X[d] <= g.faces[d][-1] + hpad[d])
+            vol = np.where(inside, self._local_vol(g, X), np.inf)
+            # points outside the patch interior get a finite rank so they are still assigned
+            vol = np.where(inside & ~np.isfinite(vol), 1.0, vol)
+            take = vol < best
+            donor[take] = p
+            best[take] = vol[take]
+        ok = donor >= 0
+        flat, donor, X = flat[ok], donor[ok], X[:, ok]
+        for p in np.unique(donor):
+            sel = donor == p
+            idx, w = self._stencil(self.grids[int(p)], X[:, sel])
+            dst = flat[sel]
+            self.fringe.append(dict(
+                n=int(sel.sum()),
+                dst=torch.as_tensor(dst.astype(np.int32), device=self.device),
+                src=torch.as_tensor(idx.astype(np.int32), device=self.device),
+                w=torch.as_tensor(w.astype(np.float32), device=self.device),
+                p=int(p)))
+
+    def _fringe_correct(self):
+        """Overwrite the uncovered coarse fringe from the neighbouring patch (conserved state)."""
+        if not getattr(self, "fringe", None):
+            return
+        U = self.bufs["U"]
+        for fr in self.fringe:
+            p = fr["p"]
+            sp, sb = int(self.sizes[p]), int(self.sizes[0])
+            cp, cb = int(self.co[p]), int(self.co[0])
+            w = fr["w"]
+            src = fr["src"].long()
+            dst = fr["dst"].long()
+            for c in range(5):
+                vals = U[5 * cp + c * sp + src]
+                U[5 * cb + c * sb + dst] = (vals * w).sum(-1)
+            if self.base.tracer and "Q" in self.bufs:
+                Q = self.bufs["Q"]
+                Q[cb + dst] = (Q[cp + src] * w).sum(-1)
+
     # ------------------------------------------------------------ solve
     def _prime(self):
         """Primitive variables on every grid before the first coupled iteration: a patch fills its
@@ -682,6 +758,7 @@ class PatchGrid:
                         if self.base.step_count + kk < trace:
                             self._trace(gi, self.base.step_count + kk + 1, dt, "step")
                     self._restrict()
+                    self._fringe_correct()
                     if self.base.step_count + kk < trace:
                         for gi in order_by_size:
                             self._trace(gi, self.base.step_count + kk + 1, dt, "restrict")

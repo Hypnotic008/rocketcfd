@@ -18,7 +18,8 @@ NG = 2
 
 class SnapshotRecorder:
     def __init__(self, solver, folder, q_inf, p_inf, region, half=15.0, volume_stride=0, patches=None,
-                 max_patch_cells=8e6, planes_full=False, volume_patches=None, keep_existing=False):
+                 max_patch_cells=8e6, planes_full=False, volume_patches=None, keep_existing=False,
+                 roi=None, derived=False):
         from skimage.measure import marching_cubes
         self.s = solver
         # planes_full: pressure (float32) and speed on the axis planes too, not only density
@@ -72,7 +73,19 @@ class SnapshotRecorder:
                     solid_xz=solid[self.ir][:, self.jy0][:, self.kr], solid_xy=solid[self.ir][:, self.jr][:, :, self.kz0],
                     q_inf=q_inf, p_inf=p_inf)
         self.vs = volume_stride
+        self.derived = bool(derived)
+        self.roi = roi
         if volume_stride:
+            # roi = ((x0, y0, z0), (x1, y1, z1)): record the native cells inside that box.
+            # --snap-volume 1 with a camera ROI keeps the solver resolution instead of the
+            # default +/- half crop (and instead of a coarse uniform resample later).
+            if roi is not None:
+                (x0, y0, z0), (x1, y1, z1) = roi
+                self.ir = np.flatnonzero((x >= x0) & (x <= x1)) + NG
+                self.jr = np.flatnonzero((y >= y0) & (y <= y1)) + NG
+                self.kr = np.flatnonzero((z >= z0) & (z <= z1)) + NG
+                if min(len(self.ir), len(self.jr), len(self.kr)) < 2:
+                    raise ValueError("snap ROI does not overlap the recorded grid")
             self.vi = self.ir[::volume_stride]
             self.vj = self.jr[::volume_stride]
             self.vk = self.kr[::volume_stride]
@@ -89,7 +102,15 @@ class SnapshotRecorder:
             # finest first: if the cap bites, the coarse patches (hull shell, adapted) go first
             vpatches = sorted(vpatches, key=lambda g_: float(np.min([np.min(np.diff(a_)) for a_ in g_.axes])))
             for g in vpatches:
-                ii = [np.arange(NG, len(a_) - NG)[::volume_stride] for a_ in g.axes]
+                ii = []
+                for d, a_ in enumerate(g.axes):
+                    sel = np.arange(NG, len(a_) - NG)
+                    if self.roi is not None:
+                        lo_r, hi_r = self.roi[0][d], self.roi[1][d]
+                        sel = sel[(a_[sel] >= lo_r) & (a_[sel] <= hi_r)]
+                    ii.append(sel[::volume_stride])
+                if any(len(a_) < 1 for a_ in ii):
+                    continue
                 n = int(np.prod([len(a_) for a_ in ii]))
                 if total + n > max_patch_cells:
                     print(f"snapshots: patch volumes capped at {max_patch_cells / 1e6:.0f} M cells "
@@ -168,6 +189,8 @@ class SnapshotRecorder:
             out["vol_dp"] = (sub(W[4]) - self.p_inf).float().cpu().numpy()
             if getattr(self.s, "tracer", False):
                 out["vol_Y"] = sub(self.s.Y_buf).half().cpu().numpy()
+            if self.derived:
+                out.update(self._derived_cpu(out, ax_vol=True))
         for k, (g, ii) in enumerate(self.patches):
             Wg = self._device_primitive(g)               # (may share a scratch buffer: copy out now)
             pi_, pj, pk = (torch.as_tensor(a_, device=Wg.device) for a_ in ii)
@@ -206,6 +229,33 @@ class SnapshotRecorder:
             out.update(fn(step, t))
         self._write(os.path.join(self.dir, f"snap_{self.k:04d}.npz"), out)
         self.k += 1
+
+    def _derived_cpu(self, out, ax_vol=True):
+        """Derived LAVA fields on the CPU from the arrays already copied off the GPU.
+        No extra solver VRAM: vorticity, Q, |grad rho|, temperature, Mach, speed."""
+        from . import derived
+        rho = np.asarray(out["vol_rho"], np.float32)
+        u = np.asarray(out["vol_u"], np.float32)
+        v = np.asarray(out["vol_v"], np.float32)
+        w = np.asarray(out["vol_w"], np.float32)
+        p = np.asarray(out["vol_dp"], np.float32) + np.float32(self.p_inf)
+        x = self.s.axes[0][self.vi]
+        y = self.s.axes[1][self.vj]
+        z = self.s.axes[2][self.vk]
+        gam = float(self.s.gamma)
+        R = 287.05
+        fields = dict(rho=rho, u=u, v=v, w=w, p=p)
+        d = derived.compute(fields, x, y, z, ["T", "mach", "speed", "vorticity", "Q", "grad_rho"],
+                            gamma=gam, R=R)
+        extra = dict(vol_T=np.asarray(d["T"], np.float16),
+                     vol_mach=np.asarray(d["mach"], np.float16),
+                     vol_speed=np.asarray(d["speed"], np.float16),
+                     vol_vort=np.asarray(d["vorticity"], np.float16),
+                     vol_Q=np.asarray(d["Q"], np.float16),
+                     vol_grad_rho=np.asarray(d["grad_rho"], np.float16))
+        if "vol_Y" in out:
+            extra["vol_exhaust"] = np.asarray(out["vol_Y"], np.float16)
+        return extra
 
     def _write(self, path, out):
         """Compress and write on a background thread (zlib releases the GIL), so the solver keeps

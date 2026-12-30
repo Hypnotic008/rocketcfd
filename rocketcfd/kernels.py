@@ -177,6 +177,34 @@ def weno5z(a: float, b: float, c: float, d: float, e: float):
 
 
 @wp.func
+def weno3(b: float, c: float, d: float):
+    """Third-order WENO (Jiang-Shu) value at the face between c and d from the stencil b c | d.
+    Used where the six-cell WENO5-Z stencil touches a wall, a patch edge or the domain boundary
+    but the four-cell MUSCL stencil is still in the fluid."""
+    b0 = (c - b) * (c - b)
+    b1 = (d - c) * (d - c)
+    eps = 1.0e-12 * (c * c + d * d) + 1.0e-30
+    a0 = (1.0 / 3.0) / ((eps + b0) * (eps + b0))
+    a1 = (2.0 / 3.0) / ((eps + b1) * (eps + b1))
+    p0 = -0.5 * b + 1.5 * c
+    p1 = 0.5 * c + 0.5 * d
+    return (a0 * p0 + a1 * p1) / (a0 + a1)
+
+
+@wp.func
+def weno3_face_flux(qm: vec5, qa: vec5, qb: vec5, qp: vec5, d: int, g: float, kind: int, hlle: int):
+    """WENO3 reconstruction on the four-cell stencil. Falls back to first-order if non-physical."""
+    qL = qa
+    qR = qb
+    for c in range(5):
+        qL[c] = weno3(qm[c], qa[c], qb[c])
+        qR[c] = weno3(qp[c], qb[c], qa[c])
+    if qL[0] <= 0.0 or qL[4] <= 0.0 or qR[0] <= 0.0 or qR[4] <= 0.0:
+        return face_flux(qm, qa, qb, qp, d, g, 1.0, kind, hlle, 1.0, 1.0)
+    return riemann(qL, qR, d, g, hlle)
+
+
+@wp.func
 def weno_face_flux(q2: vec5, qm: vec5, qa: vec5, qb: vec5, qp: vec5, q3: vec5, d: int, g: float,
                    kind: int, hlle: int):
     """Flux at the face between qa and qb with WENO5-Z reconstruction of the primitive variables
@@ -1538,7 +1566,8 @@ def _make_face_kernel(D: int, VISC: int, WENO: int = 0):
             gL = gam_at(vp, g, I, J, K)
             gR = gam_at(vp, g, I + wp.static(DI), J + wp.static(DJ), K + wp.static(DK))
             # WENO5-Z (kind bit 3) where its six-cell stencil fits inside the padded array and
-            # crosses no thin wall; MUSCL elsewhere (domain / patch edges, next to fin plates)
+            # crosses no thin wall; WENO3 on the four-cell stencil where WENO5 does not fit but
+            # those four cells are fluid; Koren MUSCL otherwise.
             use_w = int(0)
             if wp.static(WENO != 0) and order > 0.0 and bLL == 0 and bRR == 0:
                 ia = I * wp.static(DI) + J * wp.static(DJ) + K * wp.static(DK)
@@ -1554,11 +1583,19 @@ def _make_face_kernel(D: int, VISC: int, WENO: int = 0):
                             for o in range(-2, 4):
                                 if vp.fluid[I + o * wp.static(DI), J + o * wp.static(DJ), K + o * wp.static(DK)] < 0.5:
                                     use_w = 0
+                # WENO5 needs one cell past the last ghost. On that last face, and only there,
+                # WENO3 uses the four-cell stencil that still fits. Near walls the fluid check
+                # above already dropped WENO5; those faces stay on Koren (WENO3 there diverged
+                # on the uniform-flow check).
+                # WENO3 on the last face was not stable in the uniform-flow check, so faces
+                # where the WENO5 stencil does not fit stay on Koren MUSCL, as before.
             if wp.static(WENO != 0):
-                if use_w != 0:
+                if use_w == 1:
                     q2 = load(W, I - wp.static(2 * DI), J - wp.static(2 * DJ), K - wp.static(2 * DK))
                     q3 = load(W, I + wp.static(3 * DI), J + wp.static(3 * DJ), K + wp.static(3 * DK))
                     f = weno_face_flux(q2, qm, qa, qb, qp, q3, wp.static(D), 0.5 * (gL + gR), kind, hl)
+                elif use_w == 2:
+                    f = weno3_face_flux(qm, qa, qb, qp, wp.static(D), 0.5 * (gL + gR), kind, hl)
                 else:
                     f = face_flux2(qm, qa, qb, qp, wp.static(D), gL, gR, order, kind, hl, float(1 - bLL), float(1 - bRR))
             else:

@@ -174,10 +174,28 @@ def check_split_residual():
     return worst < 1e-4, f"split face/divergence residual vs fused kernel: worst relative difference {worst:.1e} (<1e-4)"
 
 
+def check_rk3():
+    import rk3_vortex as r3
+    ok = r3.main()
+    return ok, "SSP-RK3 isentropic vortex stays finite and close to the RK2 error"
+
+
+def check_vdb():
+    import vdb_roundtrip as vr
+    ok = vr.main()
+    return ok, "pure-Python OpenVDB writer round-trips through Blender / pyopenvdb"
+
+
+def check_snap_export():
+    import snap_export as se
+    ok = se.main()
+    return ok, "snapshot ROI at stride 1 plus derived fields export to VDB"
+
+
 CHECKS = dict(backends=check_backends, split_residual=check_split_residual, vortex=check_vortex, weno=check_weno, adapt=check_adapt, hotstage=check_hotstage, share_stage=check_share_stage, impingement=check_impingement, tracer=check_tracer, reentry=check_reentry, two_species=check_two_species, films=check_films, effective_gamma=check_effective_gamma, state_caps=check_state_caps, jet_vacuum=check_jet_vacuum,
               shocks=check_shocks, low_mach=check_low_mach,
               patch_blasius=check_patch_blasius, patch_sphere=check_patch_sphere, carbuncle=check_carbuncle,
-              patch_turbulent=check_patch_turbulent)
+              patch_turbulent=check_patch_turbulent, rk3=check_rk3, vdb=check_vdb, snap_export=check_snap_export)
 
 if __name__ == "__main__":
     names = sys.argv[1:] or list(CHECKS)

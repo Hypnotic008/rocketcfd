@@ -28,6 +28,7 @@ guessed aero coefficients in CatchSim (`quatsim/aero.py`).
 | Large-eddy simulation: implicit LES (default) or Vreman subgrid model, equilibrium wall model or wall-resolved (`--les`) | done, Taylor-Green vortex checked |
 | Desktop app: set up, queue and watch runs, 3-D results, plots, animations (`python -m rocketcfd.app`) | done |
 | Cinematic renders and movies (vortex surfaces coloured by Mach, schlieren, LAVA-style) (`python -m rocketcfd.cinematic`) | done |
+| Decoupled OpenVDB + headless Blender Cycles LAVA renders (`python -m rocketcfd.lava_render`, see `docs/LAVA_RENDER.md`) | done |
 | Engine plumes (nozzle-exit inflow), landing burns (`--engines`), hot staging (`cases/hot_staging.py`) | done, underexpanded-jet check |
 | Probes (time histories, spectra), restarts across grids / physics | done |
 | Starship entry from orbit: rarefied-to-continuum panel aero, heating, tile temperatures, 3-D trajectory with bank reversals, flap pitch control (`python -m rocketcfd.reentry`) | done, engineering level |
@@ -1000,7 +1001,7 @@ The film (`--mode hotstage`):
 **Limits.**
 
 - The stages don't move apart: this is the start of hot staging, before separation.
-- The flow is inviscid, so there are no boundary layers and no wall heat flux.
+- Default hot staging stays inviscid. `--les --scheme weno5z` turns on viscous wall-modelled LES so the plume shear layers can roll up; check the memory line, LES needs more of the 6 GB than the inviscid run.
 - One gas, γ 1.4 (see Temperature).
 - The plume-to-ambient pressure ratio is ~10^4. The density and pressure floors keep the run going,
   but the outer plume expanding into near vacuum is qualitative. The near field (gap, dome, plates,
