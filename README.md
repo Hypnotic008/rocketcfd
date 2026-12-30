@@ -28,12 +28,36 @@ guessed aero coefficients in CatchSim (`quatsim/aero.py`).
 | Large-eddy simulation: implicit LES (default) or Vreman subgrid model, equilibrium wall model or wall-resolved (`--les`) | done, Taylor-Green vortex checked |
 | Desktop app: set up, queue and watch runs, 3-D results, plots, animations (`python -m rocketcfd.app`) | done |
 | Cinematic renders and movies (vortex surfaces coloured by Mach, schlieren, LAVA-style) (`python -m rocketcfd.cinematic`) | done |
+| Decoupled OpenVDB + headless Blender Cycles LAVA renders (`python -m rocketcfd.lava_render`, see `docs/LAVA_RENDER.md`) | done |
 | Engine plumes (nozzle-exit inflow), landing burns (`--engines`), hot staging (`cases/hot_staging.py`) | done, underexpanded-jet check |
 | Probes (time histories, spectra), restarts across grids / physics | done |
 | Starship entry from orbit: rarefied-to-continuum panel aero, heating, tile temperatures, 3-D trajectory with bank reversals, flap pitch control (`python -m rocketcfd.reentry`) | done, engineering level |
 | Two-species gas (air + Raptor exhaust) for hot staging | done, interface and shock-tube checks |
 | Hot-staging separation, quasi-steady frozen-gap ladder (`cases/hot_staging_separation.py`) | done, needs GPU runs |
 | Films: LAVA-style plume, exhaust paths, air + exhaust, whole stack, side by side; the clean booster air film | done, smoke-tested |
+
+## Slow-motion booster reentry
+
+<video src="docs/media/reentry_aoa15_h015_slowmo_10s.mp4" controls width="540"></video>
+
+[reentry_aoa15_h015_slowmo_10s.mp4](docs/media/reentry_aoa15_h015_slowmo_10s.mp4): 9.83 s, 236 frames, 1080×1350, 24 fps.
+
+Verified run: cell size **h = 0.15 m** (12.29 M cells), **15°** angle of attack, V3 grid fins, **CD = 2.675 ± 0.015**. The booster is drawn vertical and tilted by that angle of attack. The volume is normalized vorticity on the purple → magenta → orange → yellow ramp, with the freestream left clear and the engine bay faded so the chine and grid-fin vortices read.
+
+Rebuild it with the four-stage pipeline (paths are flags or environment variables; the verified numbers are the defaults):
+
+```bash
+python scripts/run_slowmo_pipeline.py --blender blender
+```
+
+See [docs/LAVA_RENDER.md](docs/LAVA_RENDER.md).
+
+Single-gap hot-staging close-up (RTX 4050, 6 GB). `--close-up` records the nozzle exits at full resolution so each plume leaves its own Raptor bell:
+
+```bash
+python cases/hot_staging.py --close-up --gap 3 --h 0.4 --les --scheme weno5z --rk 3 --time 0.04 --gpu-mem 6 --out results/hotstage_closeup
+python -m rocketcfd.lava_render results/hotstage_closeup --preset hotstage_lava --close-up --gap 3 --frames 8 --samples 32 --device optix
+```
 
 ### What changed in the latest round (Nov 29: two-species hot staging, films, re-entry from orbit)
 
@@ -1000,7 +1024,7 @@ The film (`--mode hotstage`):
 **Limits.**
 
 - The stages don't move apart: this is the start of hot staging, before separation.
-- The flow is inviscid, so there are no boundary layers and no wall heat flux.
+- Default hot staging stays inviscid. `--les --scheme weno5z` turns on viscous wall-modelled LES so the plume shear layers can roll up; check the memory line, LES needs more of the 6 GB than the inviscid run.
 - One gas, γ 1.4 (see Temperature).
 - The plume-to-ambient pressure ratio is ~10^4. The density and pressure floors keep the run going,
   but the outer plume expanding into near vacuum is qualitative. The near field (gap, dome, plates,

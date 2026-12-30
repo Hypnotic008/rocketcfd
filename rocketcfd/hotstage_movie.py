@@ -313,6 +313,18 @@ def render_hotstage(folder, out, quantity="temperature", camera="cutaway", width
     statics = _static_meshes(S, PB, cache=os.path.join(folder, "snapshots", "stack_meshes.npz"), ship_whole=ship_whole)
     for i_, m_ in enumerate(statics):
         m_.point_data["rgb"] = _skin(m_, ship=(i_ == 1), R=S.radius)
+    if camera == "closeup":
+        # the reference ship skin hides the recessed bells; draw each bell on the solver exit
+        from .vehicles.starship import engine_frames
+        from .lava_render import _bell_mesh
+        bells = []
+        for e in engine_frames(S):
+            verts, faces = _bell_mesh(e["exit"], e["dir"], e["exit_r"], e["top_r"], e["length"])
+            bells.append(pv.PolyData(verts, np.column_stack([np.full(len(faces), 3), faces]).ravel()))
+        if bells:
+            bell = bells[0].merge(bells[1:]) if len(bells) > 1 else bells[0]
+            bell.point_data["rgb"] = np.tile(np.array([[210, 214, 220]], np.uint8), (bell.n_points, 1))
+            statics.append(bell)
     cut = camera == "cutaway"
     ghosts = []
     if cut and not ghost:
@@ -378,9 +390,15 @@ def render_hotstage(folder, out, quantity="temperature", camera="cutaway", width
     focus = np.array([xc, 0.0, 0.0])
     box = (PB.tank_top_x - 1.5, S.x_ship_aft + S.skirt_height + 1.0, -6.5, 6.5, -6.5, 6.5)
     stack = camera == "stack"                   # the whole stack, full width, no side panels
+    closeup = camera == "closeup"               # the gap, the ring vents, and the six bells
     if stack:
         panels = "none"
         box = (PB.tank_top_x - 9.0, S.x_ship_aft + S.skirt_height + 12.0, -11.0, 11.0, -11.0, 11.0)
+    elif closeup:
+        panels = "none"
+        # ship engines sit 0.1-0.3 m inside the aft skirt; frame from below the dome through the bells
+        focus = np.array([0.5 * (PB.tank_top_x + S.x_ship_aft + 0.4), 0.0, 0.0])
+        box = (PB.tank_top_x - 4.0, S.x_ship_aft + 2.2, -6.0, 6.0, -6.0, 6.0)
     W3 = width if panels == "none" else int(width * 2 / 3)
     WP = width - W3
 
@@ -392,6 +410,8 @@ def render_hotstage(folder, out, quantity="temperature", camera="cutaway", width
             # a slow drift round the stack, far enough to see both stages
             a = np.radians(70 - 40 * sfrac)            # from the lee side: the ship's steel faces us
             pos = focus + np.array([8.0, 62 * np.sin(a), 62 * np.cos(a) * 0.45 + 16])
+        elif closeup:
+            pos = focus + np.array([4.5, -16.0, 6.0])
         elif cut:
             pos = focus + np.array([9.0, -25.0, 9.0])
         else:

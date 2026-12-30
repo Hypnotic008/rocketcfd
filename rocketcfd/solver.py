@@ -68,7 +68,7 @@ class Solver:
                  limiter="koren", shock_threshold=0.5, dtype=torch.float32, device=None,
                  verbose=True, faces=None, backend="auto", thin_sdf=None, thin_box=None,
                  viscous=None, wall=None, turbulence=None, alloc=None, stage_scratch=None, thin_normals=True, low_mach="auto",
-                 jets=None, tracer=False, two_species=None):
+                 jets=None, tracer=False, two_species=None, rk=2):
         """
         lo, hi     : domain corners (m)
         h          : cell size, scalar or (hx, hy, hz)
@@ -130,6 +130,9 @@ class Solver:
         # fluxed with the solver's own face mass flux (kernels.TRACER_DIV_KERNELS); jets set Y = 1.
         # Warp backend, split residual, explicit steps.
         self.tracer = bool(tracer)
+        # rk=2: SSP-RK2 (Heun), the historical default. rk=3: SSP-RK3 (Shu-Osher), third order
+        # in time so a WENO5-Z run is not held to second order by the integrator.
+        self.rk = 3 if int(rk) == 3 else 2
         # two_species = dict(gamma=..., R=...) of the engine exhaust: a two-gas model (Li, Reimann &
         # Eggers 2016 for hot staging): each cell's ratio of specific heats and gas constant follow
         # its exhaust mass fraction (the tracer), instead of treating the exhaust as air. Needs the
@@ -287,9 +290,14 @@ class Solver:
             self.U1.copy_(self.U)
             self.R_buf = self._stage_scratch("R", (5,) + tuple(self.n))
             self.R_buf.zero_()
+            if self.rk == 3:
+                self.U2 = self._stage_scratch("U2", tuple(self.U.shape))
+                self.U2.copy_(self.U)
         else:
             self.U1 = self.U.clone()
             self.R_buf = torch.zeros((5,) + self.n, dtype=self.dtype, device=dev)
+            if self.rk == 3:
+                self.U2 = self.U.clone()
         if self._stage_scratch is not None:
             # per-step scratch too: the shock sensor, the wave-speed sum, the local time step
             self.S_buf = self._stage_scratch("S", tuple(shape), torch.int32)
@@ -307,6 +315,7 @@ class Solver:
         self.invw1 = [self.invw[d].reshape(-1).contiguous() for d in range(3)]
         f = wp.from_torch
         self._w = dict(U=f(self.U), U1=f(self.U1), W=f(self.W_buf), R=f(self.R_buf), S=f(self.S_buf),
+                       **({"U2": f(self.U2)} if self.rk == 3 else {}),
                        rate=f(self.rate_buf), dt=f(self.dt_buf), mask=f(self.mask_f), blk=f(self.blk_buf),
                        dtl=f(self.dtl_buf), act=f(self.act_buf),
                        ix=f(self.invw1[0]), iy=f(self.invw1[1]), iz=f(self.invw1[2]))
@@ -340,11 +349,17 @@ class Solver:
             if self._stage_scratch is not None:
                 self.Q1_buf = self._stage_scratch("Q1", sh3)
                 self.RQ_buf = self._stage_scratch("RQ", tuple(self.n))
+                if self.rk == 3:
+                    self.Q2_buf = self._stage_scratch("Q2", sh3)
             else:
                 self.Q1_buf = torch.zeros(sh3, dtype=self.dtype, device=dev)
                 self.RQ_buf = torch.zeros(tuple(self.n), dtype=self.dtype, device=dev)
+                if self.rk == 3:
+                    self.Q2_buf = torch.zeros(sh3, dtype=self.dtype, device=dev)
             f_ = wp.from_torch
             self._w.update(Q=f_(self.Q_buf), Q1=f_(self.Q1_buf), Y=f_(self.Y_buf), RQ=f_(self.RQ_buf))
+            if self.rk == 3:
+                self._w["Q2"] = f_(self.Q2_buf)
         self._wp_stream = wp.stream_from_torch(torch.cuda.current_stream(dev)) if dev.type == "cuda" else None
         vp = K.Visc()
         v = self.viscous or {}
@@ -375,12 +390,19 @@ class Solver:
                 setattr(self, name + "_buf", torch.empty(shape3, dtype=self.dtype, device=dev))
             self.K1_buf.copy_(self.K_buf)
             self.O1_buf.copy_(self.O_buf)
+            if self.rk == 3:
+                self.K2_buf = torch.empty(shape3, dtype=self.dtype, device=dev)
+                self.O2_buf = torch.empty(shape3, dtype=self.dtype, device=dev)
+                self.K2_buf.copy_(self.K_buf)
+                self.O2_buf.copy_(self.O_buf)
             for name in ("Rk", "Rw", "Dk", "Dw", "utau"):
                 setattr(self, name + "_buf", torch.zeros(self.n, dtype=self.dtype, device=dev))
             f = wp.from_torch
             self._w.update(K=f(self.K_buf), O=f(self.O_buf), K1=f(self.K1_buf), O1=f(self.O1_buf),
                            Rk=f(self.Rk_buf), Rw=f(self.Rw_buf), Dk=f(self.Dk_buf), Dw=f(self.Dw_buf),
                            utau=f(self.utau_buf))
+            if self.rk == 3:
+                self._w.update(K2=f(self.K2_buf), O2=f(self.O2_buf))
         if not (self.turbulence or self.les):
             self.dist_buf = torch.ones((1, 1, 1), dtype=self.dtype, device=dev)
             self.fluid_buf = torch.ones((1, 1, 1), dtype=self.dtype, device=dev)
@@ -474,6 +496,16 @@ class Solver:
             cells.append(idx)
             states.append(np.repeat(q[None], len(idx), 0))
             groups.append(np.full(len(idx), ji, np.int32))
+            if len(idx):
+                # the imposed cells must sit on this exit, inside the bell, not elsewhere in the aft bay
+                xyz = np.stack([self.axes[k][idx[:, k]] for k in range(3)], 1)
+                axial = (xyz - c) @ d
+                radial = np.linalg.norm((xyz - c) - axial[:, None] * d, axis=1)
+                if float(np.max(radial)) > r + hd or float(np.min(axial)) < -depth - hd or float(np.max(axial)) > hd:
+                    raise RuntimeError(
+                        f"jet {ji}: exhaust cells left the nozzle exit at {tuple(np.round(c, 3))} "
+                        f"(radial {float(np.max(radial)):.3f} m, axial [{float(np.min(axial)):.3f}, "
+                        f"{float(np.max(axial)):.3f}] m)")
             self.jet_cells.append(len(idx))
         if not cells or sum(len(cc) for cc in cells) == 0:
             return None
@@ -824,6 +856,69 @@ class Solver:
                        r=torch.as_tensor(ratio, dtype=self.dtype, device=dev))
 
     # ---------------------------------------------------------------- kernels
+    def _les_inflow(self, W):
+        """Add weak synthetic turbulence on LES inflow faces.
+
+        A few divergence-free Fourier modes, scaled by les['inflow_ti'] times the
+        freestream speed (default 0.01). Off when the intensity is 0. The phase
+        advances with solver time so the inflow is unsteady and shear layers can roll up.
+        """
+        if not self.les:
+            return W
+        ti = float(self.les.get("inflow_ti", 0.0) or 0.0)
+        if ti <= 0.0:
+            return W
+        Uref = float(np.linalg.norm(self.W_inf[1:4]))
+        if Uref < 1e-6:
+            return W
+        amp = ti * Uref
+        t = float(getattr(self, "t", 0.0))
+        n = self.n
+        for d in range(3):
+            ax = d + 1
+            N = n[d]
+            for side in (0, 1):
+                if self.bcs[(d, side)] not in ("freestream", "farfield"):
+                    continue
+                # inflow if the freestream normal velocity points into the domain
+                un = float(self.W_inf[1 + d]) * (-1.0 if side == 0 else 1.0)
+                if un >= 0.0:
+                    continue
+                dst = _sl(W, ax, 0, NG) if side == 0 else _sl(W, ax, N + NG, N + 2 * NG)
+                # coordinates of the ghost slab
+                axes = [self.axes[k][0:NG] if (k == d and side == 0) else
+                        (self.axes[k][N + NG:N + 2 * NG] if k == d else self.axes[k])
+                        for k in range(3)]
+                # build a cheap separable fluctuation on the two transverse axes
+                td = [k for k in range(3) if k != d]
+                c0 = torch.as_tensor(axes[td[0]], device=W.device, dtype=W.dtype)
+                c1 = torch.as_tensor(axes[td[1]], device=W.device, dtype=W.dtype)
+                L0 = float(max(abs(self.hi[td[0]] - self.lo[td[0]]), 1e-3))
+                L1 = float(max(abs(self.hi[td[1]] - self.lo[td[1]]), 1e-3))
+                p0 = (2.0 * np.pi / L0) * c0
+                p1 = (2.0 * np.pi / L1) * c1
+                # shape (n0, n1) then broadcast onto the ghost slab
+                fl = torch.sin(p0[:, None] + 1.7 * t) * torch.cos(p1[None, :] - 0.9 * t)
+                fl = fl + 0.5 * torch.sin(2.0 * p0[:, None] - 1.1 * t) * torch.sin(p1[None, :] + 0.4 * t)
+                # dst layout is (5, nx, ny, nz) with the ghost axis length NG
+                view = [1, 1, 1]
+                view[td[0]] = fl.shape[0]
+                view[td[1]] = fl.shape[1]
+                if td[0] > d:
+                    pass
+                fluct = amp * fl.reshape([fl.shape[0] if k == td[0] else (fl.shape[1] if k == td[1] else 1)
+                                          for k in range(3)])
+                # expand ghost axis
+                shape = [NG if k == d else n[k] + 2 * NG for k in range(3)]
+                # axes arrays include ghosts, so transverse sizes already include 2*NG
+                try:
+                    add = fluct.expand(dst.shape[1], dst.shape[2], dst.shape[3])
+                except RuntimeError:
+                    continue
+                dst[1 + td[0]] = dst[1 + td[0]] + add
+                dst[1 + td[1]] = dst[1 + td[1]] - 0.35 * add
+        return W
+
     def _fill_bc(self, W):
         """Fill the domain-boundary ghost layers in place."""
         n = self.n
@@ -941,7 +1036,8 @@ class Solver:
         vp = self._vp
         if not self.two_species:
             return [vp.ymix, 0, float(self.gamma), 287.05, 287.05]
-        return [self._w["Q" if Ukey == "U" else "Q1"], 1, float(vp.gb), float(vp.Ra), float(vp.Rb)]
+        qkey = {"U": "Q", "U1": "Q1", "U2": "Q2"}.get(Ukey, "Q")
+        return [self._w[qkey], 1, float(vp.gb), float(vp.Ra), float(vp.Rb)]
 
     def gamma_field(self, U=None):
         """Ratio of specific heats per cell (tensor) for the two-species gas, else the scalar."""
@@ -992,6 +1088,7 @@ class Solver:
         if self._iface is not None:
             self._iface(self, tkey)
         self._fill_bc(self.W_buf)
+        self._les_inflow(self.W_buf)
         ib = self._wp_ib
         if ib is not None:
             self._L(K.ib_kernel, ib["n"], [w["W"], ib["ghost"], ib["corner"], ib["weight"],
@@ -1005,7 +1102,8 @@ class Solver:
             self._L(K.jet_kernel, jt["n"], [w["W"], jt["cells"], jt["state"], jt["group"], jt["ambient"], jt["throttle"],
                                             jt["mode"]])
         if self.tracer:
-            self._wtracer_prim("Q" if Ukey == "U" else "Q1", Ukey)
+            qkey = {"U": "Q", "U1": "Q1", "U2": "Q2"}.get(Ukey, "Q")
+            self._wtracer_prim(qkey, Ukey)
         self._L(K.shock_kernel, shape, [w["W"], self._active_sensor, self.shock_threshold, w["S"]])
         if self.les and self.les["sgs"] == "vreman":
             self._L(K.vreman_kernel, shape, [w["W"], self._vp, float(self.les["cv"]), self._vp.mut])
@@ -1151,8 +1249,12 @@ class Solver:
         wp, K, w = self._wp, self._K, self._w
         if self._stage_scratch is not None:
             self.U1.copy_(self.U)                 # shared stage buffer: this grid's values first
+            if self.rk == 3:
+                self.U2.copy_(self.U)
             if self.tracer:
                 self.Q1_buf.copy_(self.Q_buf)
+                if self.rk == 3:
+                    self.Q2_buf.copy_(self.Q_buf)
         if self.tracer and tiles is not None:
             raise RuntimeError("the exhaust tracer does not support tiled (active-region) updates")
         self._wprim("U")
@@ -1178,14 +1280,33 @@ class Solver:
                                                  0.0, 1.0, w["Q1"]])
         if self.turbulence:
             self._wturb("K", "O", "K1", "O1", 0.0, 1.0, local)
+        if self.rk != 3:
+            self._wprim("U1", "K1" if self.turbulence else None)
+            self._wresidual(order, tiles)
+            self._wrk("U1", 0.5, 0.5, "U", local, tiles)
+            if self.tracer:
+                self._L(K.tracer_rk_kernel, self.n, [w["Q"], w["Q1"], w["RQ"], w["dt"], w["dtl"], int(local), w["mask"],
+                                                     0.5, 0.5, w["Q"]])
+            if self.turbulence:
+                self._wturb("K1", "O1", "K", "O", 0.5, 0.5, local)
+            return self.dt_buf[0].clone(), res
+        # SSP-RK3 (Shu-Osher): U2 = 3/4 U + 1/4 (U1 + dt L(U1)); U = 1/3 U + 2/3 (U2 + dt L(U2))
         self._wprim("U1", "K1" if self.turbulence else None)
         self._wresidual(order, tiles)
-        self._wrk("U1", 0.5, 0.5, "U", local, tiles)
+        self._wrk("U1", 0.75, 0.25, "U2", local, tiles)
         if self.tracer:
             self._L(K.tracer_rk_kernel, self.n, [w["Q"], w["Q1"], w["RQ"], w["dt"], w["dtl"], int(local), w["mask"],
-                                                 0.5, 0.5, w["Q"]])
+                                                 0.75, 0.25, w["Q2"]])
         if self.turbulence:
-            self._wturb("K1", "O1", "K", "O", 0.5, 0.5, local)
+            self._wturb("K1", "O1", "K2", "O2", 0.75, 0.25, local)
+        self._wprim("U2", "K2" if self.turbulence else None)
+        self._wresidual(order, tiles)
+        self._wrk("U2", 1.0 / 3.0, 2.0 / 3.0, "U", local, tiles)
+        if self.tracer:
+            self._L(K.tracer_rk_kernel, self.n, [w["Q"], w["Q2"], w["RQ"], w["dt"], w["dtl"], int(local), w["mask"],
+                                                 1.0 / 3.0, 2.0 / 3.0, w["Q"]])
+        if self.turbulence:
+            self._wturb("K2", "O2", "K", "O", 1.0 / 3.0, 2.0 / 3.0, local)
         return self.dt_buf[0].clone(), res
 
     def _step_implicit(self, order, cfl, sweeps=8, want_res=False, maxrel=0.2, dual=None):
@@ -1303,8 +1424,15 @@ class Solver:
         self._interior(U1).copy_(torch.where(m, Ui + dt * R0, Ui))
         R1 = self._residual(self._prim(U1), order)
         U1i = self._interior(U1)
-        U2i = torch.where(m, 0.5 * Ui + 0.5 * (U1i + dt * R1), Ui)
-        Ui.copy_(U2i)
+        if self.rk != 3:
+            U2i = torch.where(m, 0.5 * Ui + 0.5 * (U1i + dt * R1), Ui)
+            Ui.copy_(U2i)
+        else:
+            U2 = U.clone()
+            self._interior(U2).copy_(torch.where(m, 0.75 * Ui + 0.25 * (U1i + dt * R1), Ui))
+            R2 = self._residual(self._prim(U2), order)
+            U2i = self._interior(U2)
+            Ui.copy_(torch.where(m, (1.0 / 3.0) * Ui + (2.0 / 3.0) * (U2i + dt * R2), Ui))
         res = torch.sqrt(((R0[0] * m) ** 2).sum() / self.n_fluid)
         return dt, res
 

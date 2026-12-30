@@ -56,6 +56,12 @@ def main(argv=None):
     ap.add_argument("--snap-patch-cells", type=float, default=8e6,
                     help="3-D snapshots: record refinement patches up to this many cells in all (finest first)")
     ap.add_argument("--snap-volume", type=int, default=0, help="also save a coarse 3-D Mach field (stride)")
+    ap.add_argument("--snap-roi", type=float, nargs=6, default=None, metavar=("X0", "Y0", "Z0", "X1", "Y1", "Z1"),
+                    help="3-D snapshots: keep only this box [m], at the native --snap-volume stride")
+    ap.add_argument("--snap-derived", action="store_true",
+                    help="3-D snapshots: also store T, Mach, vorticity, Q, |grad rho| (CPU, no extra VRAM)")
+    ap.add_argument("--rk", type=int, default=0, choices=[0, 2, 3],
+                    help="SSP Runge-Kutta order (default 3 with --scheme weno5z or --les, else 2)")
     ap.add_argument("--probes", action="store_true",
                     help="record rho, u, v, w, p every step at a default set of points (wake, leeward hull, "
                          "fins, engine end) into probes.npz: time histories / spectra of unsteady runs")
@@ -268,15 +274,16 @@ def main(argv=None):
         print(f"{n_on} engines firing: exit Mach {a.exit_mach}, {a.exit_p/1e3:.0f} kPa, {a.exit_T:.0f} K "
               f"-> {ve:.0f} m/s (forces below include the exit-plane pressure, not the momentum thrust)")
     visc = dict(model="sutherland") if (a.turbulent or a.les) else None
-    turb = dict(model="sst") if a.turbulent else (dict(model="les") if a.les else None)
+    turb = dict(model="sst") if a.turbulent else (dict(model="les", inflow_ti=0.01) if a.les else None)
+    rk = a.rk if a.rk else (3 if (a.les or a.scheme == "weno5z") else 2)
     if patches:
         from rocketcfd.patches import PatchGrid
         runner = PatchGrid(faces, patches, fs, sdf=sdf, cfl=0.7, thin_sdf=thin_sdf, thin_box=thin_box,
-                           viscous=visc, turbulence=turb, jets=jets, limiter=a.scheme)
+                           viscous=visc, turbulence=turb, jets=jets, limiter=a.scheme, rk=rk)
         s = runner.base
     else:
         s = runner = Solver(lo, hi, a.h, fs, sdf=sdf, cfl=0.7, dtype=dtype, faces=faces, thin_sdf=thin_sdf,
-                            thin_box=thin_box, viscous=visc, turbulence=turb, jets=jets, limiter=a.scheme)
+                            thin_box=thin_box, viscous=visc, turbulence=turb, jets=jets, limiter=a.scheme, rk=rk)
     if jets:
         for g_ in (runner.grids if patches else [runner]):
             g_.jet_throttle = a.throttle
@@ -363,10 +370,12 @@ def main(argv=None):
     hooks = []
     if a.snapshots:
         from rocketcfd.snapshots import SnapshotRecorder
+        roi = None if not a.snap_roi else ((a.snap_roi[0], a.snap_roi[1], a.snap_roi[2]),
+                                           (a.snap_roi[3], a.snap_roi[4], a.snap_roi[5]))
         rec = SnapshotRecorder(s, a.out, q, p, ((-1.5, -6.6, -6.6), (L + 0.6, 6.6, 6.6)),
                                volume_stride=a.snap_volume,
                                patches=(runner.grids[1:] if patches else None),
-                               max_patch_cells=a.snap_patch_cells)
+                               max_patch_cells=a.snap_patch_cells, roi=roi, derived=a.snap_derived)
         rec.record(0, 0.0)
         hooks.append((max(1, nsteps // a.snapshots), rec.record))
         print(f"recording a snapshot every {hooks[-1][0]} steps into {a.out}/snapshots")

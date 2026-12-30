@@ -95,11 +95,46 @@ def main(argv=None):
     ap.add_argument("--cfl", type=float, default=0.6,
                     help="0.8 is checked (docs/GPU_RUNS.md): ~27 %% fewer steps, loads within 1 %%")
     ap.add_argument("--snapshots", type=int, default=0)
-    ap.add_argument("--snap-volume", type=int, default=0)
+    ap.add_argument("--snap-volume", type=int, default=0,
+                    help="3-D snapshot stride (1 = every cell of the recorded box)")
+    ap.add_argument("--snap-roi", type=float, nargs=6, default=None, metavar=("X0", "Y0", "Z0", "X1", "Y1", "Z1"),
+                    help="record the 3-D volume only inside this box [m], at the --snap-volume stride")
+    ap.add_argument("--snap-derived", action="store_true",
+                    help="also store temperature, Mach, vorticity, Q and |grad rho| (computed on the CPU)")
+    ap.add_argument("--les", action="store_true",
+                    help="viscous wall-modelled LES so plume shear layers roll up (needs more GPU memory)")
+    ap.add_argument("--scheme", default="koren", choices=["koren", "weno5z"])
+    ap.add_argument("--rk", type=int, default=0, choices=[0, 2, 3],
+                    help="time integrator: 2 = SSP-RK2, 3 = SSP-RK3 (default 3 with --scheme weno5z or --les)")
+    ap.add_argument("--les-sgs", default="none", choices=["none", "vreman"])
+    ap.add_argument("--inflow-ti", type=float, default=0.01,
+                    help="LES inflow turbulence intensity (fraction of freestream speed)")
     ap.add_argument("--probes", action="store_true")
+    ap.add_argument("--close-up", action="store_true",
+                    help="single-gap close-up: refine the hot stage and the engine bells, and record every "
+                         "cell of that box (--snap-volume 1, --snap-roi, --snap-derived) so each plume "
+                         "starts at its own nozzle exit")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--out", default="results/hot_staging")
     a = ap.parse_args(argv)
+    if a.close_up:
+        # Defaults that fit a 6 GB card once the dry-run line is checked. Explicit flags win.
+        if a.ring_h == 0.0:
+            a.ring_h = 0.08
+        if a.wall_h == 0.0:
+            a.wall_h = 0.05
+        if a.snap_volume == 0:
+            a.snap_volume = 1
+        a.snap_derived = True
+        if a.snapshots == 0:
+            a.snapshots = 40
+        if a.snap_patch_cells == 6.0:
+            a.snap_patch_cells = 16.0
+        if a.snap_roi is None:
+            gap = float(a.gap)
+            a.snap_roi = [58.0, -8.0, -8.0, 72.3 + gap + 8.0, 8.0, 8.0]
+        print(f"close-up: ring-h {a.ring_h:g} m, wall-h {a.wall_h:g} m, snap-volume {a.snap_volume}, "
+              f"ROI {a.snap_roi}")
 
     import torch
     from rocketcfd import Solver, atmosphere
@@ -238,7 +273,11 @@ def main(argv=None):
     n_int = sz(faces, 0) + sum(sz(pf, 0) for pf in patches)
     n_halo = sum(sz(pf, 2) - sz(pf, 0) for pf in patches)
     tr = 0 if a.no_tracer else 1                     # the exhaust tracer: rho Y and Y, its stencils
-    mem_gb = ((64.0 + 12.0 * tr) * n_ghost + (10.0 + 4.0 * tr) * n_int + (84.0 + 48.0 * tr) * n_halo + 0.6e9) / 1e9
+    # LES adds viscosity, wall distance, eddy viscosity and (with RK3) one more stage copy
+    les_b = 36.0 if a.les else 0.0
+    rk3_b = 20.0 if (a.rk == 3 or (a.rk == 0 and (a.les or a.scheme == "weno5z"))) else 0.0
+    mem_gb = ((64.0 + 12.0 * tr + les_b + rk3_b) * n_ghost + (10.0 + 4.0 * tr) * n_int
+              + (84.0 + 48.0 * tr) * n_halo + 0.6e9) / 1e9
     gpu_gb = a.gpu_mem
     if not gpu_gb:
         try:
@@ -264,16 +303,27 @@ def main(argv=None):
     TWO = None if (a.single_gas or a.no_tracer) else dict(gamma=float(e_sl["gamma"]), R=float(e_sl["R"]))
     print("gas: " + (f"two species, exhaust gamma {TWO['gamma']:.3f}, R {TWO['R']:.0f} J/kg/K" if TWO else
                      "single (the exhaust as air)"))
+    rk = a.rk if a.rk else (3 if (a.les or a.scheme == "weno5z") else 2)
+    visc = dict(model="sutherland") if a.les else None
+    turb = dict(model="les", sgs=a.les_sgs, wall_model=True, inflow_ti=a.inflow_ti) if a.les else None
+    if a.les:
+        print(f"LES: Sutherland viscosity, wall model, sgs={a.les_sgs}, inflow Ti={a.inflow_ti:g}, "
+              f"scheme {a.scheme}, SSP-RK{rk}")
     if patches:
         from rocketcfd.patches import PatchGrid
         # the grids share their per-step scratch (RK stage copy, residual, ...): ~25 % less GPU memory
         runner = PatchGrid(faces, patches, fs, sdf=sdf, cfl=a.cfl, jets=jets, share_stage=True, tracer=not a.no_tracer,
-                           two_species=TWO)
+                           two_species=TWO, viscous=visc, turbulence=turb, limiter=a.scheme, rk=rk)
         s = runner.base
     else:
         s = runner = Solver(None, None, None, fs, faces=faces, sdf=sdf, cfl=a.cfl, jets=jets, tracer=not a.no_tracer,
-                            two_species=TWO)
+                            two_species=TWO, viscous=visc, turbulence=turb, limiter=a.scheme, rk=rk)
     grids = runner.grids if patches else [runner]
+    # each ship plume is imposed in the solid cells just inside that bell's exit. Print the
+    # finest grid's count so a run that cannot resolve an exit is obvious before the pictures.
+    fine = min(grids, key=lambda g_: float(np.min(g_.h)))
+    if getattr(fine, "jet_cells", None):
+        print("nozzle-exit cells on the finest grid: " + ", ".join(str(n) for n in fine.jet_cells))
     # the largest total enthalpy anything brings in: each engine's exit state as the solver holds
     # it (g/(g-1) p/rho + V^2/2, p/rho = R_exh T_e) and the freestream
     gx = TWO["gamma"] if TWO else 1.4            # the exhaust's gamma as the solver holds it
@@ -333,10 +383,14 @@ def main(argv=None):
     hooks = []
     if a.snapshots:
         from rocketcfd.snapshots import SnapshotRecorder
+        roi = None if a.snap_roi is None else ((a.snap_roi[0], a.snap_roi[1], a.snap_roi[2]),
+                                               (a.snap_roi[3], a.snap_roi[4], a.snap_roi[5]))
         rec = SnapshotRecorder(s, a.out, q, p, ((-1.5, -8.0, -8.0), (S.x_nose + 1.0, 8.0, 8.0)),
                                half=18.0, volume_stride=a.snap_volume, patches=grids[1:],
-                               volume_patches=[g_ for g_ in grids[1:1 + len(ring_patches)]],
-                               max_patch_cells=a.snap_patch_cells * 1e6, planes_full=True, keep_existing=a.resume)
+                               volume_patches=(grids[1:] if (a.close_up or roi is not None)
+                                               else [g_ for g_ in grids[1:1 + len(ring_patches)]]),
+                               max_patch_cells=a.snap_patch_cells * 1e6, planes_full=True, keep_existing=a.resume,
+                               roi=roi, derived=a.snap_derived, jets=jets)
         rec.extras.append(wall.record)
         if not a.resume:
             rec.record(0, 0.0)
