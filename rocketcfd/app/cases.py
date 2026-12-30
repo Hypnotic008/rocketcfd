@@ -290,7 +290,10 @@ def _hs_fields():
         Field("resume", "Resume this run", "bool", False, "Continue the run in the results folder from its last "
               "checkpoint (same settings).", G5),
         Field("snapshots", "Snapshots for movies", "int", 200, "", G6, lo=0, hi=5000, step=50, always=True),
-        Field("snap-volume", "3-D snapshot stride", "int", 2, "", G6, lo=0, hi=8, always=True),
+        Field("close-up", "Single-gap close-up", "bool", False, "Refine the hot stage and the engine bells, and "
+              "record every cell of that box so each plume starts at its own nozzle exit.", G6, always=True),
+        Field("snap-volume", "3-D snapshot stride", "int", 2, "1 keeps every cell. 2 halves the grid and "
+              "merges the six nozzle exits.", G6, lo=0, hi=8, always=True),
         Field("probes", "Probe points", "bool", True, "", G6),
         Field("out", "Results folder", "text", "results/hot_staging_v2", "", G6, always=True),
     ]

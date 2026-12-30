@@ -52,6 +52,13 @@ python scripts/run_slowmo_pipeline.py --blender blender
 
 See [docs/LAVA_RENDER.md](docs/LAVA_RENDER.md).
 
+Single-gap hot-staging close-up (RTX 4050, 6 GB). `--close-up` records the nozzle exits at full resolution so each plume leaves its own Raptor bell:
+
+```bash
+python cases/hot_staging.py --close-up --gap 3 --h 0.4 --les --scheme weno5z --rk 3 --time 0.04 --gpu-mem 6 --out results/hotstage_closeup
+python -m rocketcfd.lava_render results/hotstage_closeup --preset hotstage_lava --close-up --gap 3 --frames 8 --samples 32 --device optix
+```
+
 ### What changed in the latest round (Nov 29: two-species hot staging, films, re-entry from orbit)
 
 * **Starship entry from orbit** (`python -m rocketcfd.reentry`, see

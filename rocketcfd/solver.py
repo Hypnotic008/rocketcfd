@@ -496,6 +496,16 @@ class Solver:
             cells.append(idx)
             states.append(np.repeat(q[None], len(idx), 0))
             groups.append(np.full(len(idx), ji, np.int32))
+            if len(idx):
+                # the imposed cells must sit on this exit, inside the bell, not elsewhere in the aft bay
+                xyz = np.stack([self.axes[k][idx[:, k]] for k in range(3)], 1)
+                axial = (xyz - c) @ d
+                radial = np.linalg.norm((xyz - c) - axial[:, None] * d, axis=1)
+                if float(np.max(radial)) > r + hd or float(np.min(axial)) < -depth - hd or float(np.max(axial)) > hd:
+                    raise RuntimeError(
+                        f"jet {ji}: exhaust cells left the nozzle exit at {tuple(np.round(c, 3))} "
+                        f"(radial {float(np.max(radial)):.3f} m, axial [{float(np.min(axial)):.3f}, "
+                        f"{float(np.max(axial)):.3f}] m)")
             self.jet_cells.append(len(idx))
         if not cells or sum(len(cc) for cc in cells) == 0:
             return None

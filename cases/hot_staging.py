@@ -110,9 +110,31 @@ def main(argv=None):
     ap.add_argument("--inflow-ti", type=float, default=0.01,
                     help="LES inflow turbulence intensity (fraction of freestream speed)")
     ap.add_argument("--probes", action="store_true")
+    ap.add_argument("--close-up", action="store_true",
+                    help="single-gap close-up: refine the hot stage and the engine bells, and record every "
+                         "cell of that box (--snap-volume 1, --snap-roi, --snap-derived) so each plume "
+                         "starts at its own nozzle exit")
     ap.add_argument("--dry-run", action="store_true")
     ap.add_argument("--out", default="results/hot_staging")
     a = ap.parse_args(argv)
+    if a.close_up:
+        # Defaults that fit a 6 GB card once the dry-run line is checked. Explicit flags win.
+        if a.ring_h == 0.0:
+            a.ring_h = 0.08
+        if a.wall_h == 0.0:
+            a.wall_h = 0.05
+        if a.snap_volume == 0:
+            a.snap_volume = 1
+        a.snap_derived = True
+        if a.snapshots == 0:
+            a.snapshots = 40
+        if a.snap_patch_cells == 6.0:
+            a.snap_patch_cells = 16.0
+        if a.snap_roi is None:
+            gap = float(a.gap)
+            a.snap_roi = [58.0, -8.0, -8.0, 72.3 + gap + 8.0, 8.0, 8.0]
+        print(f"close-up: ring-h {a.ring_h:g} m, wall-h {a.wall_h:g} m, snap-volume {a.snap_volume}, "
+              f"ROI {a.snap_roi}")
 
     import torch
     from rocketcfd import Solver, atmosphere
@@ -297,6 +319,11 @@ def main(argv=None):
         s = runner = Solver(None, None, None, fs, faces=faces, sdf=sdf, cfl=a.cfl, jets=jets, tracer=not a.no_tracer,
                             two_species=TWO, viscous=visc, turbulence=turb, limiter=a.scheme, rk=rk)
     grids = runner.grids if patches else [runner]
+    # each ship plume is imposed in the solid cells just inside that bell's exit. Print the
+    # finest grid's count so a run that cannot resolve an exit is obvious before the pictures.
+    fine = min(grids, key=lambda g_: float(np.min(g_.h)))
+    if getattr(fine, "jet_cells", None):
+        print("nozzle-exit cells on the finest grid: " + ", ".join(str(n) for n in fine.jet_cells))
     # the largest total enthalpy anything brings in: each engine's exit state as the solver holds
     # it (g/(g-1) p/rho + V^2/2, p/rho = R_exh T_e) and the freestream
     gx = TWO["gamma"] if TWO else 1.4            # the exhaust's gamma as the solver holds it
@@ -360,9 +387,10 @@ def main(argv=None):
                                                (a.snap_roi[3], a.snap_roi[4], a.snap_roi[5]))
         rec = SnapshotRecorder(s, a.out, q, p, ((-1.5, -8.0, -8.0), (S.x_nose + 1.0, 8.0, 8.0)),
                                half=18.0, volume_stride=a.snap_volume, patches=grids[1:],
-                               volume_patches=[g_ for g_ in grids[1:1 + len(ring_patches)]],
+                               volume_patches=(grids[1:] if (a.close_up or roi is not None)
+                                               else [g_ for g_ in grids[1:1 + len(ring_patches)]]),
                                max_patch_cells=a.snap_patch_cells * 1e6, planes_full=True, keep_existing=a.resume,
-                               roi=roi, derived=a.snap_derived)
+                               roi=roi, derived=a.snap_derived, jets=jets)
         rec.extras.append(wall.record)
         if not a.resume:
             rec.record(0, 0.0)

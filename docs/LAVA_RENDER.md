@@ -27,6 +27,14 @@ python cases/hot_staging.py --dry-run --h 0.5 --ring-h 0.08 --wall-h 0.05 --les 
 python cases/hot_staging.py --h 0.5 --ring-h 0.08 --wall-h 0.05 --les --scheme weno5z --time 0.04 --snapshots 40 --snap-volume 1 --snap-roi 55 -10 -10 85 10 10 --snap-derived --out results/hot_staging_les
 ```
 
+Single-gap close-up on the RTX 4050. `--close-up` refines the hot stage and the engine bells, records every cell of that box, and keeps the wall-shell patches so each plume starts at its own nozzle exit. `--gap 3` is one frozen separation. Check the dry-run memory line before the run:
+
+```bash
+python cases/hot_staging.py --close-up --gap 3 --h 0.4 --les --scheme weno5z --rk 3 --time 0.04 --gpu-mem 6 --dry-run --out results/hotstage_closeup
+python cases/hot_staging.py --close-up --gap 3 --h 0.4 --les --scheme weno5z --rk 3 --time 0.04 --gpu-mem 6 --out results/hotstage_closeup
+python -m rocketcfd.lava_render results/hotstage_closeup --preset hotstage_lava --close-up --gap 3 --frames 8 --samples 32 --device optix --out results/hotstage_closeup/lava
+```
+
 `--snap-volume 1` keeps every cell. `--snap-roi` stops the volume from being cropped to
 the old +/-15 m slab or halved by stride 2. Derived fields are computed on the CPU after
 the state is copied off the GPU, so solver VRAM does not grow.
@@ -43,7 +51,9 @@ python -m rocketcfd.lava_render results/hot_staging_les --preset hotstage_lava -
   the locked scale stay clear, emission is off, and the engine bay is faded so the chine
   and grid-fin vortices read. Colour runs purple -> magenta -> orange -> yellow.
 - `hotstage_lava`: matte-white stack, hot exhaust (cream -> orange -> crimson, emissive)
-  plus a cyan density-gradient channel for the displaced air.
+  plus a cyan density-gradient channel for the displaced air. `--close-up` frames the
+  hot-stage ring, the interstage vents, the six Raptor bells, and the plumes leaving
+  those exits. The booster, the three V3 grid fins, and Starship sit at `72.3 + gap`.
 
 A movie of several frames is assembled with ffmpeg to `<out>/<preset>.mp4`.
 

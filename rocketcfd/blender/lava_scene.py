@@ -24,16 +24,16 @@ def _argv():
 
 def _parse(argv):
     out = dict(preset="reentry_lava", vdb="", out="", width=1080, height=1350, samples=64,
-               frame=1, mesh_dir="", device="auto", aoa=5.0, vertical=1)
+               frame=1, mesh_dir="", device="auto", aoa=5.0, vertical=1, close_up=0, gap=0.0)
     i = 0
     while i < len(argv):
         a = argv[i]
         if a.startswith("--") and i + 1 < len(argv) and not argv[i + 1].startswith("--"):
             key = a[2:].replace("-", "_")
             val = argv[i + 1]
-            if key in ("width", "height", "samples", "frame", "vertical"):
+            if key in ("width", "height", "samples", "frame", "vertical", "close_up"):
                 val = int(val)
-            elif key in ("aoa",):
+            elif key in ("aoa", "gap"):
                 val = float(val)
             out[key] = val
             i += 2
@@ -285,14 +285,14 @@ def _hotstage_material(volume, role="plume"):
         nt.links.new(mr.outputs["Result"], mul_d.inputs[0])
         nt.links.new(mul_d.outputs["Value"], vol.inputs["Density"])
     else:
-        mr.inputs["From Min"].default_value = 0.12
-        mr.inputs["From Max"].default_value = 0.90
+        mr.inputs["From Min"].default_value = 0.06
+        mr.inputs["From Max"].default_value = 0.82
         mul_d = nt.nodes.new("ShaderNodeMath")
         mul_d.operation = "MULTIPLY"
-        mul_d.inputs[1].default_value = 2.2
+        mul_d.inputs[1].default_value = 2.6
         mul_e = nt.nodes.new("ShaderNodeMath")
         mul_e.operation = "MULTIPLY"
-        mul_e.inputs[1].default_value = 3.5
+        mul_e.inputs[1].default_value = 4.2
         ramp = nt.nodes.new("ShaderNodeValToRGB")
         ramp.color_ramp.elements[0].position = 0.0
         ramp.color_ramp.elements[0].color = (0.45, 0.04, 0.02, 1.0)
@@ -330,7 +330,7 @@ def _bounds(objects):
     return centre, span
 
 
-def _camera(preset, targets, vertical=1):
+def _camera(preset, targets, vertical=1, close_up=0, gap=0.0):
     bpy.ops.object.camera_add()
     cam = bpy.context.object
     bpy.context.scene.camera = cam
@@ -338,6 +338,15 @@ def _camera(preset, targets, vertical=1):
     cam.data.sensor_fit = "AUTO"
     cam.data.sensor_width = 36
     centre, span = _bounds(targets)
+    if preset == "hotstage_lava" and close_up:
+        # frame the ring, the vents, and the bells: ship aft is at 72.3 + gap
+        focus = Vector((72.3 + 0.5 * float(gap), 0.0, 0.0))
+        cam.data.lens = 50
+        cam.location = focus + Vector((7.5, -15.5, 6.2))
+        direction = focus - cam.location
+        cam.rotation_euler = direction.to_track_quat("-Z", "Y").to_euler()
+        cam.data.clip_end = 200.0
+        return cam
     if preset == "hotstage_lava":
         dist = 1.45 * span
         cam.location = centre + Vector((0.45 * dist, -0.82 * dist, 0.36 * dist))
@@ -420,7 +429,8 @@ def build(args):
     targets = meshes if meshes else vols
     centre, span = _bounds(targets)
     _studio_lights(centre, span)
-    _camera(args["preset"], targets, vertical=vertical)
+    _camera(args["preset"], targets, vertical=vertical,
+            close_up=int(args.get("close_up", 0)), gap=float(args.get("gap", 0.0)))
 
     if args["preset"] == "hotstage_lava":
         bpy.ops.mesh.primitive_plane_add(size=max(60.0, 4.0 * span), location=(centre.x, centre.y, centre.z - 0.55 * span))

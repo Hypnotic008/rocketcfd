@@ -55,7 +55,49 @@ def _write_stl(path, verts, faces):
             fh.write(np.uint16(0).tobytes())
 
 
-def export_cad(mesh_dir, preset):
+def _bell_mesh(exit_c, direction, exit_r, top_r, length, n=28, rings=10):
+    """Open bell from the nozzle exit toward the gimbal, aligned with the solver exit."""
+    exit_c = np.asarray(exit_c, float)
+    axis = -np.asarray(direction, float)
+    axis = axis / max(np.linalg.norm(axis), 1e-12)
+    tmp = np.array([0.0, 0.0, 1.0]) if abs(axis[2]) < 0.9 else np.array([0.0, 1.0, 0.0])
+    a1 = np.cross(axis, tmp)
+    a1 /= np.linalg.norm(a1)
+    a2 = np.cross(axis, a1)
+    verts = []
+    for i in range(rings + 1):
+        t = i / rings
+        # same profile as geometry.bell_profile: nearly parallel at the exit
+        rad = top_r + (exit_r - top_r) * (1.0 - t ** 2.2)
+        c = exit_c + axis * (t * length)
+        for k in range(n):
+            th = 2.0 * np.pi * k / n
+            verts.append(c + rad * (np.cos(th) * a1 + np.sin(th) * a2))
+    faces = []
+    for i in range(rings):
+        for k in range(n):
+            a = i * n + k
+            b = i * n + (k + 1) % n
+            c = (i + 1) * n + k
+            d = (i + 1) * n + (k + 1) % n
+            faces.append((a, c, b))
+            faces.append((b, c, d))
+    return np.asarray(verts, float), np.asarray(faces, np.int32)
+
+
+def _run_gap(folder, gap):
+    if gap is not None:
+        return float(gap)
+    path = os.path.join(folder, "run_args.json")
+    if os.path.exists(path):
+        import json
+        args = json.load(open(path))
+        if isinstance(args, list) and "--gap" in args:
+            return float(args[args.index("--gap") + 1])
+    return 0.0
+
+
+def export_cad(mesh_dir, preset, gap=0.0):
     """Write studio CAD meshes (STL) for the preset. Uses the reference models when present."""
     os.makedirs(mesh_dir, exist_ok=True)
     wrote = []
@@ -67,7 +109,7 @@ def export_cad(mesh_dir, preset):
     if refcad is not None:
         try:
             if preset == "hotstage_lava":
-                ship = refcad.starship_mesh(x_aft=72.3, verbose=False)
+                ship = refcad.starship_mesh(x_aft=72.3 + float(gap), verbose=False)
                 boost = refcad.booster_mesh(verbose=False)
                 if boost is not None:
                     p = os.path.join(mesh_dir, "booster.stl")
@@ -89,9 +131,24 @@ def export_cad(mesh_dir, preset):
         except Exception as e:
             print(f"CAD export skipped ({type(e).__name__}: {e})", flush=True)
     if not wrote:
-        wrote.extend(_cad_fallback(mesh_dir, preset))
-    if preset == "reentry_lava":
+        wrote.extend(_cad_fallback(mesh_dir, preset, gap=gap))
+    if preset in ("reentry_lava", "hotstage_lava"):
         wrote.extend(_export_grid_fins(mesh_dir))
+    if preset == "hotstage_lava":
+        wrote.extend(_export_ship_bells(mesh_dir, gap))
+    return wrote
+
+
+def _export_ship_bells(mesh_dir, gap):
+    """Six Raptor bells at the solver's nozzle-exit coordinates, visible under the aft skirt."""
+    from .vehicles.starship import StarshipParams, engine_frames
+    S = StarshipParams(sep_gap=float(gap))
+    wrote = []
+    for i, e in enumerate(engine_frames(S)):
+        verts, faces = _bell_mesh(e["exit"], e["dir"], e["exit_r"], e["top_r"], e["length"])
+        path = os.path.join(mesh_dir, f"raptor_bell_{i}.stl")
+        _write_stl(path, verts, faces)
+        wrote.append(path)
     return wrote
 
 
@@ -134,7 +191,7 @@ def _read_stl(path):
     return verts, faces
 
 
-def _cad_fallback(mesh_dir, preset):
+def _cad_fallback(mesh_dir, preset, gap=0.0):
     """Place the reference booster STL without pyvista, so a render still has a body."""
     from .refcad import _find, _sh_transform
     wrote = []
@@ -153,7 +210,7 @@ def _cad_fallback(mesh_dir, preset):
                     V = z[name + "_v"].astype(float)
                     F = z[name + "_f"].astype(np.int32)
                     # model frame: z up the axis, belly -y -> body x, y, z
-                    P = np.stack([V[:, 2] + 72.3, V[:, 1], -V[:, 0]], 1)
+                    P = np.stack([V[:, 2] + 72.3 + float(gap), V[:, 1], -V[:, 0]], 1)
                     vs.append(P)
                     fs.append(F + base)
                     base += len(P)
@@ -169,12 +226,14 @@ def _channels(preset):
     return ["density", "mach", "vorticity", "Q", "grad_rho"]
 
 
-def render_frame(blender, preset, vdb, png, mesh_dir, width, height, samples, device, aoa=15.0):
+def render_frame(blender, preset, vdb, png, mesh_dir, width, height, samples, device, aoa=15.0,
+                 close_up=False, gap=0.0):
     script = os.path.join(os.path.dirname(__file__), "blender", "lava_scene.py")
     cmd = [blender, "--background", "--python", script, "--",
            "--preset", preset, "--vdb", vdb, "--out", png,
            "--mesh-dir", mesh_dir, "--width", str(width), "--height", str(height),
-           "--samples", str(samples), "--device", device, "--aoa", str(aoa), "--vertical", "1"]
+           "--samples", str(samples), "--device", device, "--aoa", str(aoa), "--vertical", "1",
+           "--close-up", "1" if close_up else "0", "--gap", str(gap)]
     print(" ".join(cmd), flush=True)
     subprocess.check_call(cmd)
 
@@ -202,6 +261,10 @@ def main(argv=None):
     ap.add_argument("--skip-render", action="store_true", help="write VDB files only")
     ap.add_argument("--fps", type=int, default=24)
     ap.add_argument("--aoa", type=float, default=15.0, help="reentry_lava: tilt the vertical booster by this angle of attack [deg]")
+    ap.add_argument("--gap", type=float, default=None, help="hotstage_lava: ship separation [m] (default: the run's --gap)")
+    ap.add_argument("--close-up", action="store_true", help="hotstage_lava: frame the gap, the vents, and the engine bells")
+    ap.add_argument("--roi", type=float, nargs=6, default=None, metavar=("X0", "Y0", "Z0", "X1", "Y1", "Z1"),
+                    help="export only this box [m]; --close-up sets the hot-stage box when this is omitted")
     a = ap.parse_args(argv)
 
     out = a.out or os.path.join(a.run, "lava_" + a.preset)
@@ -210,19 +273,24 @@ def main(argv=None):
     n = len(files)
     count = max(1, min(a.frames, n))
     picks = np.unique(np.linspace(0, n - 1, count).astype(int))
+    gap = _run_gap(a.run, a.gap)
+    roi = None if a.roi is None else ((a.roi[0], a.roi[1], a.roi[2]), (a.roi[3], a.roi[4], a.roi[5]))
+    if a.close_up and roi is None:
+        roi = ((58.0, -8.0, -8.0), (72.3 + gap + 8.0, 8.0, 8.0))
     mesh_dir = os.path.join(out, "cad")
-    export_cad(mesh_dir, a.preset)
+    export_cad(mesh_dir, a.preset, gap=gap)
     blender = None if a.skip_render else find_blender(a.blender)
     if not a.skip_render and not blender:
         raise SystemExit("Blender not found. Install Blender 4.2+ and put it on PATH, or pass --blender.")
     pngs = []
     for k, idx in enumerate(picks):
         vdb = os.path.join(out, f"frame_{idx:04d}.vdb")
-        export_frame(a.run, vdb, index=int(idx), max_dim=a.max_dim, channels=_channels(a.preset))
+        export_frame(a.run, vdb, index=int(idx), max_dim=a.max_dim, channels=_channels(a.preset), roi=roi)
         if a.skip_render:
             continue
         png = os.path.join(out, f"frame_{idx:04d}.png")
-        render_frame(blender, a.preset, vdb, png, mesh_dir, a.width, a.height, a.samples, a.device, aoa=a.aoa)
+        render_frame(blender, a.preset, vdb, png, mesh_dir, a.width, a.height, a.samples, a.device, aoa=a.aoa,
+                     close_up=a.close_up, gap=gap)
         pngs.append(png)
     if len(pngs) > 1:
         assemble_mp4(os.path.join(out, "frame_*.png"), os.path.join(out, a.preset + ".mp4"), fps=a.fps)

@@ -30,21 +30,33 @@ def _axes(mesh):
     return np.asarray(mesh["vx"], float), np.asarray(mesh["vy"], float), np.asarray(mesh["vz"], float)
 
 
+def _primitives(snap, mesh, prefix="vol_"):
+    """rho, u, v, w, p and exhaust from a snapshot volume (base grid or one patch)."""
+    rho = np.asarray(snap[prefix + "rho"], np.float32)
+    fields = dict(rho=rho,
+                  u=np.asarray(snap[prefix + "u"], np.float32),
+                  v=np.asarray(snap[prefix + "v"], np.float32),
+                  w=np.asarray(snap[prefix + "w"], np.float32),
+                  p=np.asarray(snap[prefix + "dp"], np.float32) + np.float32(mesh["p_inf"]))
+    ykey = "vol_Y" if prefix == "vol_" else prefix + "Y"
+    if ykey in snap:
+        fields["exhaust"] = np.asarray(snap[ykey], np.float32)
+    return fields
+
+
 def load_frame(folder, index=-1):
-    """Return (fields dict, x, y, z, mesh) for one snapshot. index -1 = last frame."""
+    """Return (fields dict, x, y, z, mesh) for one snapshot. index -1 = last frame.
+
+    The base volume is the coarse grid. Refinement patches (the nozzle exits and the
+    hot stage) are returned on the mesh as `_patches` so the exporter can sample the
+    finest grid at each point. Without that, six Raptor exits collapse into one aft blob.
+    """
     files, mesh = _snap_files(folder)
     path = files[index]
     snap = dict(np.load(path))
     x, y, z = _axes(mesh)
-    rho = np.asarray(snap["vol_rho"], np.float32)
-    u = np.asarray(snap["vol_u"], np.float32)
-    v = np.asarray(snap["vol_v"], np.float32)
-    w = np.asarray(snap["vol_w"], np.float32)
-    p = np.asarray(snap["vol_dp"], np.float32) + np.float32(mesh["p_inf"])
+    fields = _primitives(snap, mesh)
     gam = float(mesh.get("gamma", 1.4))
-    fields = dict(rho=rho, u=u, v=v, w=w, p=p)
-    if "vol_Y" in snap:
-        fields["exhaust"] = np.asarray(snap["vol_Y"], np.float32)
     need = ["T", "mach", "speed", "vorticity", "Q", "grad_rho"]
     got = derived.compute(fields, x, y, z, need, gamma=gam)
     fields.update(got)
@@ -54,11 +66,31 @@ def load_frame(folder, index=-1):
         if src in snap:
             fields[dst] = np.asarray(snap[src], np.float32)
     solid = np.asarray(mesh["vol_solid"]) if "vol_solid" in mesh else None
-    if solid is not None and solid.shape == rho.shape:
+    if solid is not None and solid.shape == fields["rho"].shape:
         for k in list(fields):
             fields[k] = np.where(solid, 0.0, fields[k])
+    patches = []
+    for k in range(int(mesh.get("n_patches", 0))):
+        if f"p{k}_rho" not in snap or f"p{k}_x" not in mesh:
+            continue
+        px = np.asarray(mesh[f"p{k}_x"], float)
+        py = np.asarray(mesh[f"p{k}_y"], float)
+        pz = np.asarray(mesh[f"p{k}_z"], float)
+        if min(len(px), len(py), len(pz)) < 2:
+            continue
+        pf = _primitives(snap, mesh, prefix=f"p{k}_")
+        solid_p = np.asarray(mesh[f"p{k}_solid"]) if f"p{k}_solid" in mesh else None
+        if solid_p is not None and solid_p.shape == pf["rho"].shape:
+            for name in list(pf):
+                pf[name] = np.where(solid_p, 0.0, pf[name])
+        h = float(min(np.min(np.diff(px)), np.min(np.diff(py)), np.min(np.diff(pz))))
+        patches.append(dict(fields=pf, x=px, y=py, z=pz, h=h))
+    # finest last, so a later overwrite wins
+    patches.sort(key=lambda p: -p["h"])
     fields["_t"] = float(snap.get("t", 0.0))
     fields["_path"] = path
+    fields["_patches"] = patches
+    fields["_gamma"] = gam
     return fields, x, y, z, mesh
 
 
@@ -86,11 +118,38 @@ def resample_uniform(fields, x, y, z, spacing=None, roi=None, max_dim=192):
     X, Y, Z = np.meshgrid(xs, ys, zs, indexing="ij")
     pts = np.stack([X.ravel(), Y.ravel(), Z.ravel()], -1)
     out = {}
-    for name, arr in fields.items():
-        if name.startswith("_") or not isinstance(arr, np.ndarray) or arr.shape != (len(x), len(y), len(z)):
+    prim = ("rho", "u", "v", "w", "p", "exhaust")
+    for name in prim:
+        arr = fields.get(name)
+        if not isinstance(arr, np.ndarray) or arr.shape != (len(x), len(y), len(z)):
             continue
         fn = RegularGridInterpolator((x, y, z), np.nan_to_num(arr, nan=0.0), bounds_error=False, fill_value=0.0)
         out[name] = fn(pts).reshape(tuple(dims)).astype(np.float32)
+    # overwrite with each refinement patch, coarsest first. The nozzle exits live on the
+    # wall shell; sampling only the base grid smears the six bells into one plume.
+    for patch in fields.get("_patches") or []:
+        px, py, pz = patch["x"], patch["y"], patch["z"]
+        inside = ((pts[:, 0] >= px[0]) & (pts[:, 0] <= px[-1])
+                  & (pts[:, 1] >= py[0]) & (pts[:, 1] <= py[-1])
+                  & (pts[:, 2] >= pz[0]) & (pts[:, 2] <= pz[-1]))
+        if not np.any(inside):
+            continue
+        sub = pts[inside]
+        for name in prim:
+            arr = patch["fields"].get(name)
+            if arr is None or name not in out:
+                continue
+            fn = RegularGridInterpolator((px, py, pz), np.nan_to_num(arr, nan=0.0),
+                                         bounds_error=False, fill_value=None)
+            sampled = fn(sub).astype(np.float32)
+            flat = out[name].reshape(-1)
+            flat[inside] = sampled
+            out[name] = flat.reshape(tuple(dims))
+    if "rho" in out:
+        gam = float(fields.get("_gamma", 1.4))
+        derived_fields = derived.compute(out, xs, ys, zs,
+                                         ["T", "mach", "speed", "vorticity", "Q", "grad_rho"], gamma=gam)
+        out.update({k: np.asarray(v, np.float32) for k, v in derived_fields.items()})
     return out, float(spacing), (float(lo[0]), float(lo[1]), float(lo[2]))
 
 

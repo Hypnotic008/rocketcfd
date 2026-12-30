@@ -54,6 +54,8 @@ class HotStagePage(QtWidgets.QWidget):
              ("Cutaway film: pressure", ["--mode", "hotstage", "--tween", "3", "--quantity", "pressure"]),
              ("Cutaway film: schlieren panels", ["--mode", "hotstage", "--tween", "3", "--panels", "schlieren"]),
              ("Outside view film", ["--mode", "hotstage", "--tween", "3", "--camera", "outside"]),
+             ("Close-up: gap, bells, plumes", ["--mode", "hotstage", "--tween", "3", "--camera", "closeup",
+                                               "--plume", "lava"]),
              ("LAVA-style film: exhaust fraction", ["--mode", "hotstage", "--tween", "3", "--plume", "lava"]),
              ("LAVA-style film: orbit", ["--mode", "hotstage", "--tween", "3", "--plume", "lava", "--camera", "orbit"]),
              ("Exhaust paths film (streamlines)", ["--mode", "hotstage", "--tween", "3", "--plume", "streams"]),

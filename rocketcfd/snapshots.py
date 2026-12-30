@@ -19,7 +19,7 @@ NG = 2
 class SnapshotRecorder:
     def __init__(self, solver, folder, q_inf, p_inf, region, half=15.0, volume_stride=0, patches=None,
                  max_patch_cells=8e6, planes_full=False, volume_patches=None, keep_existing=False,
-                 roi=None, derived=False):
+                 roi=None, derived=False, jets=None):
         from skimage.measure import marching_cubes
         self.s = solver
         # planes_full: pressure (float32) and speed on the axis planes too, not only density
@@ -148,6 +148,11 @@ class SnapshotRecorder:
                 mesh[f"pp{k}_{name}_solid"] = (sol[inn[0]][:, inn[1], jj] if name == "xy" else sol[inn[0]][:, jj][:, inn[2]])
             self.plane_patches.append((g, inn, ent))
         mesh["n_plane_patches"] = len(self.plane_patches)
+        if jets:
+            # nozzle-exit centres and radii, so a renderer can place each plume on its bell
+            mesh["jet_exit"] = np.asarray([jt["center"] for jt in jets], np.float32)
+            mesh["jet_dir"] = np.asarray([jt["direction"] for jt in jets], np.float32)
+            mesh["jet_radius"] = np.asarray([jt["radius"] for jt in jets], np.float32)
         np.savez_compressed(os.path.join(self.dir, "mesh.npz"), **mesh)
         self.k = n_old
 
